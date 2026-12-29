@@ -1,0 +1,12 @@
+fastapi
+sqlalchemy
+python-dotenv
+pydantic
+pytest
+httpx
+langchain
+langchain-core
+langchain-groq
+langgraph
+langfuse
+qdrant-client
