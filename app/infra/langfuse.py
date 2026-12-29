@@ -56,3 +56,8 @@ def flush() -> None:
         from langfuse import get_client
 
         get_client().flush()
+
+def get_callbacks() -> list:
+    """Used by evals/run_eval.py."""
+    handler = _handler()
+    return [handler] if handler else []
