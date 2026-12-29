@@ -1,0 +1,20 @@
+{"id":"ret-01","query":"kin cases me paise wapas milte hain?","relevant":["refund_policy.md#Eligibility"]}
+{"id":"ret-02","query":"Which problems qualify for a refund?","relevant":["refund_policy.md#Eligibility"]}
+{"id":"ret-03","query":"toota saaman aaye to kitne din me batana padega?","relevant":["refund_policy.md#Time limit","damaged_items.md#What to do"]}
+{"id":"ret-04","query":"galat product aaya, complain karne ki last date kya hai?","relevant":["refund_policy.md#Time limit"]}
+{"id":"ret-05","query":"kya refund ke liye kisi ki manzoori chahiye?","relevant":["refund_policy.md#Approval"]}
+{"id":"ret-06","query":"bade amount ka refund automatic hota hai kya?","relevant":["refund_policy.md#Approval"]}
+{"id":"ret-07","query":"mera paisa bank me kitne dino me dikhega?","relevant":["refund_policy.md#Timeline"]}
+{"id":"ret-08","query":"How long until the money is back on my card?","relevant":["refund_policy.md#Timeline"]}
+{"id":"ret-09","query":"saaman pasand nahi aaya, wapas bhej sakti hu?","relevant":["return_policy.md#Return window"]}
+{"id":"ret-10","query":"packet khola nahi hai, lautane ka time kitna hai?","relevant":["return_policy.md#Return window"]}
+{"id":"ret-11","query":"istemal kiya hua item wapas hoga?","relevant":["return_policy.md#Used items"]}
+{"id":"ret-12","query":"size badalwana hai, kaise hoga?","relevant":["return_policy.md#Exchange"]}
+{"id":"ret-13","query":"order ghar kab tak pahunchta hai?","relevant":["shipping_policy.md#Delivery time"]}
+{"id":"ret-14","query":"How many days does delivery usually take?","relevant":["shipping_policy.md#Delivery time"]}
+{"id":"ret-15","query":"delivery free hai ya paise lagenge?","relevant":["shipping_policy.md#Shipping charges"]}
+{"id":"ret-16","query":"chhote order pe extra fee hai kya?","relevant":["shipping_policy.md#Shipping charges"]}
+{"id":"ret-17","query":"parcel kahan pahuncha ye kaise pata karu?","relevant":["shipping_policy.md#Tracking"]}
+{"id":"ret-18","query":"phoota hua item mila, saboot me kya bhejna hai?","relevant":["damaged_items.md#What to do"]}
+{"id":"ret-19","query":"Do I need to send a photo of the broken product?","relevant":["damaged_items.md#What to do"]}
+{"id":"ret-20","query":"photo bhejne ke baad kya hota hai?","relevant":["damaged_items.md#Next step"]}
