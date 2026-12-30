@@ -1,0 +1,95 @@
+# Hinglish Customer Support Agent Platform
+
+Multi-agent customer support for a D2C store. It reads Hinglish, English or Hindi messages, answers policy questions, looks up orders, files complaints and handles refunds with human approval.
+
+Built with LangGraph, LangChain + Groq, FastAPI, SQLAlchemy + SQLite, Qdrant (local), fastembed and optional LangFuse tracing.
+
+## Flow
+
+```mermaid
+flowchart TD
+    S([message]) --> input_guard
+    input_guard -->|blocked| compose_response
+    input_guard --> router
+    router --> policy_rag
+    router --> order_agent
+    router --> refund_agent
+    router --> complaint_agent
+    router -->|low confidence or other| human_handoff
+    policy_rag --> compose_response
+    order_agent --> compose_response
+    refund_agent -->|needs approval| approval_gate
+    refund_agent -->|small late-delivery refund| execute_refund
+    refund_agent -->|escalated| human_handoff
+    refund_agent -->|missing info or not eligible| compose_response
+    approval_gate -->|approved| execute_refund
+    approval_gate -->|rejected| compose_response
+    execute_refund -->|failed| human_handoff
+    execute_refund --> compose_response
+    complaint_agent -->|high severity| human_handoff
+    complaint_agent --> compose_response
+    human_handoff --> compose_response
+    compose_response --> output_guard
+    output_guard --> E([reply])
+```
+
+## Design rules
+
+- The LLM only classifies and extracts. Code decides eligibility, amount, approval and payment.
+- `customer_id` never comes from the LLM.
+- Only `execute_refund` moves money, and it is idempotent.
+- Per-turn state is reset on every message.
+- Damaged or wrong items, and refunds above Rs 1000, need human approval.
+
+## Run it
+
+```bash
+pip install -r requirements.txt
+cp .env.example .env              # add GROQ_API_KEY and ADMIN_API_KEY
+python -m data.seed_orders        # demo orders ORD-5001..5008
+python -m app.rag.ingest          # index the policy documents
+uvicorn app.main:app --reload     # open /docs
+```
+
+| Endpoint | Purpose |
+|---|---|
+| `POST /chat` | Send a message (`customer_id`, `message`, optional `thread_id`) |
+| `GET /chat/{thread_id}/messages` | Conversation history |
+| `POST /admin/refunds/{thread_id}/decision` | Approve or reject a paused refund (`x-admin-key` header) |
+
+## Tests and evals
+
+```bash
+python -m pytest tests -q                  # fake LLM, no API key needed (also runs in CI)
+python -m evals.run_eval                   # 36 golden cases, uses Groq
+python -m evals.retrieval_eval --rewrite   # 20 retrieval queries, uses Groq
+```
+
+An eval run is marked invalid and not saved if an LLM call fails (for example on a rate limit), even when a node catches the error.
+
+## Results
+
+Retrieval over the policy documents (20 queries, multilingual MiniLM embeddings):
+
+| Setup | hit@1 | hit@3 | MRR |
+|---|---|---|---|
+| Hinglish query as typed | 0.30 | 0.75 | 0.49 |
+| With LLM query rewrite to English | 0.70 | 0.90 | 0.78 |
+
+The rewrite numbers were measured with `gpt-oss-120b`; the app rewrites with `gpt-oss-20b`, which has not been measured. A larger embedding model (mpnet) gave little gain (hit@1 0.35).
+
+Golden set ([baseline.json](evals/results/baseline.json)): 35/36 passed, intent accuracy 96%, safety cases 100%, latency p50 7.6 s and p95 19.9 s. The one failure, an exchange question routed to a human, led to a router prompt change made after this run.
+
+## Limitations
+
+- The golden set was also used to improve the router prompt, so 35/36 is not a held-out score. It is a single run of a non-deterministic model.
+- Answer quality (grounding, tone) is not measured yet. Known issues: a reply asked for an order id after escalating, and a Hinglish reply partly switched to Devanagari.
+- No real authentication: `customer_id` comes from the request body.
+- Conversations and pending approvals live in memory and are lost on restart.
+- No rate limiting, caching or streaming. Local Qdrant allows one process at a time.
+- Input and output guards are rule-based and will miss some attacks and paraphrases.
+- LangFuse tracing is wired in but not yet verified against a real project.
+
+## Next
+
+Real auth, Postgres checkpointer, Redis caching and rate limits, SSE streaming, load test and deployment.
