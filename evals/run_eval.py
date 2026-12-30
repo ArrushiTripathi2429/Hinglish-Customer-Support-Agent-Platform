@@ -24,6 +24,7 @@ from langchain_core.messages import AIMessage
 from langgraph.checkpoint.memory import MemorySaver
 
 from evals.fixtures import use_eval_db
+from evals.llm_errors import LLMErrorRecorder
 from evals.metrics import aggregate, compare, run_checks
 
 DEFAULT_CASES = Path("evals/golden_set.jsonl")
@@ -46,9 +47,10 @@ def run_case(graph, case: dict[str, Any], run_id: str, judge: bool = False) -> d
     from app.graph.state import new_turn_input
     from app.infra.langfuse import get_callbacks
 
+    recorder = LLMErrorRecorder()
     config = {
         "configurable": {"thread_id": f"eval-{run_id}-{case['id']}"},
-        "callbacks": get_callbacks(),
+        "callbacks": [*get_callbacks(), recorder],
         "metadata": {"langfuse_session_id": f"eval-{run_id}", "langfuse_tags": ["eval", *case["tags"]]},
     }
     start = time.perf_counter()
@@ -78,7 +80,8 @@ def run_case(graph, case: dict[str, Any], run_id: str, judge: bool = False) -> d
     checks = run_checks(case["expect"], outcome) if error is None else {"no_exception": False}
     record = {
         "id": case["id"], "tags": case["tags"], "message": case["message"],
-        "passed": error is None and all(checks.values()),
+        "passed": error is None and not recorder.errors and all(checks.values()),
+        "llm_errors": recorder.errors,
         "checks": checks,
         "failures": [k for k, ok in checks.items() if not ok],
         "outcome": outcome, "error": error, "latency_s": round(latency, 3),
@@ -95,7 +98,11 @@ def run_cases(cases: list[dict[str, Any]], judge: bool = False) -> dict[str, Any
 
     run_id = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
     graph = build_graph(MemorySaver())
-    results = [run_case(graph, c, run_id, judge) for c in cases]
+    results = []
+    for c in cases:
+        results.append(run_case(graph, c, run_id, judge))
+        if results[-1]["llm_errors"]:
+            break  # the run is already invalid, save the quota
     return {"run_id": run_id, "summary": aggregate(results), "results": results}
 
 
@@ -135,6 +142,11 @@ def main(argv: list[str] | None = None) -> int:
 
     use_eval_db(args.db)
     report = run_cases(load_cases(args.cases, args.tag), judge=args.judge)
+
+    broken = next((r for r in report["results"] if r["llm_errors"]), None)
+    if broken:
+        print(f"\nINVALID RUN: LLM call failed at {broken['id']} ({', '.join(broken['llm_errors'])}). Nothing saved.")
+        return 2
 
     diff = None
     if args.baseline:
