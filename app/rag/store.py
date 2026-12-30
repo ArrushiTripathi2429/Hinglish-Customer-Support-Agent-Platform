@@ -1,5 +1,6 @@
 """Local on-disk Qdrant. Only one process can open the folder at a time."""
 
+import atexit
 import os
 from functools import lru_cache
 
@@ -10,7 +11,9 @@ COLLECTION = "policies"
 
 @lru_cache
 def get_client() -> QdrantClient:
-    return QdrantClient(path=os.getenv("QDRANT_PATH", "qdrant_data"))
+    client = QdrantClient(path=os.getenv("QDRANT_PATH", "qdrant_data"))
+    atexit.register(client.close)  # close before Python starts tearing modules down
+    return client
 
 
 def recreate(chunks: list[dict], vectors: list[list[float]]) -> None:
