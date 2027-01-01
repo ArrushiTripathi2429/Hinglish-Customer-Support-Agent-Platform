@@ -58,6 +58,16 @@ uvicorn app.main:app --reload     # open /docs
 | `GET /chat/{thread_id}/messages` | Conversation history |
 | `POST /admin/refunds/{thread_id}/decision` | Approve or reject a paused refund (`x-admin-key` header) |
 
+## Frontend
+
+Streamlit UI with a customer chat and an admin tab for refund approvals. With the backend running, in a second terminal:
+
+```bash
+python -m streamlit run frontend.py
+```
+
+It calls `http://127.0.0.1:8000` by default (set `SUPPORT_API_URL` to change it). The customer switcher is a demo, not real login.
+
 ## Tests and evals
 
 ```bash

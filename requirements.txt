@@ -1,3 +1,5 @@
 -r requirements-ci.txt
 uvicorn
 fastembed
+streamlit
+requests
