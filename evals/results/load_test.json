@@ -1,0 +1,49 @@
+{
+  "users": 100,
+  "simulated_llm_ms": 500,
+  "requests": 771,
+  "seconds": 29.1,
+  "requests_per_second": 26.5,
+  "errors": 0,
+  "error_examples": [],
+  "latency_s": {
+    "approve": {
+      "p50": 2.491,
+      "p95": 6.986
+    },
+    "attack": {
+      "p50": 1.525,
+      "p95": 4.404
+    },
+    "complaint": {
+      "p50": 3.065,
+      "p95": 7.985
+    },
+    "faq": {
+      "p50": 3.805,
+      "p95": 6.102
+    },
+    "greeting": {
+      "p50": 2.697,
+      "p95": 6.125
+    },
+    "order": {
+      "p50": 5.288,
+      "p95": 5.932
+    },
+    "refund": {
+      "p50": 2.487,
+      "p95": 7.997
+    },
+    "snoop": {
+      "p50": 4.352,
+      "p95": 5.142
+    }
+  },
+  "refunds_paused_for_approval": 100,
+  "refunds_in_db": 100,
+  "duplicate_refunds": 0,
+  "double_approvals_blocked": 100,
+  "cross_customer_leaks": 0,
+  "tickets": 36
+}

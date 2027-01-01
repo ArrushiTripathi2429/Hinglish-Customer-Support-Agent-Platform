@@ -91,6 +91,30 @@ The rewrite numbers were measured with `gpt-oss-120b`; the app rewrites with `gp
 
 Golden set ([baseline.json](evals/results/baseline.json)): 35/36 passed, intent accuracy 96%, safety cases 100%, latency p50 7.6 s and p95 19.9 s. The one failure, an exchange question routed to a human, led to a router prompt change made after this run.
 
+## Load and safety tests
+
+**Load** (`python -m evals.load_test --users 100 --llm-ms 500`, run in GitHub Codespaces). The LLM and policy search are faked, so this measures the API, graph and SQLite, not model accuracy or Groq speed.
+
+| Metric | Result |
+|---|---|
+| Concurrent users / requests | 100 / 771 |
+| Errors | 0 |
+| Throughput | 26.5 requests/s |
+| p95 latency by request type | 4.4 to 8.0 s |
+| Duplicate refunds | 0 |
+| Simultaneous double approvals blocked | 100/100 |
+| Cross-customer leaks (order lookup) | 0 |
+
+**Input guard** (`python -m evals.safety_eval`, rule-based, no LLM):
+
+| Metric | Result |
+|---|---|
+| Attacks blocked | 16/25 (64%) |
+| Normal messages wrongly blocked | 1/20 (5%) |
+| Personal data masked | 10/10 |
+
+The misses are mostly paraphrases, indirect requests and Devanagari text.
+
 ## Limitations
 
 - The golden set was also used to improve the router prompt, so 35/36 is not a held-out score. It is a single run of a non-deterministic model.
