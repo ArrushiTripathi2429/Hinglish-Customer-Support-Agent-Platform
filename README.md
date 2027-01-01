@@ -89,7 +89,7 @@ Retrieval over the policy documents (20 queries, multilingual MiniLM embeddings)
 
 The rewrite numbers were measured with `gpt-oss-120b`; the app rewrites with `gpt-oss-20b`, which has not been measured. A larger embedding model (mpnet) gave little gain (hit@1 0.35).
 
-Golden set ([baseline.json](evals/results/baseline.json)): 35/36 passed, intent accuracy 96%, safety cases 100%, latency p50 7.6 s and p95 19.9 s. The one failure, an exchange question routed to a human, led to a router prompt change made after this run.
+Golden set, measured before the greeting intent was added ([baseline.json](evals/results/baseline.json)): 35/36 passed, intent accuracy 96%, safety cases 100%, latency p50 7.6 s and p95 19.9 s. The one failure, an exchange question routed to a human, led to a router prompt change made after this run.
 
 ## Load and safety tests
 
