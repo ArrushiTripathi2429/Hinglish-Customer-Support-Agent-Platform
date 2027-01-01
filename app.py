@@ -1,6 +1,36 @@
+"""
+SAATH — Hinglish Customer Support Agent Platform
+
+Install:
+    python -m pip install --upgrade streamlit requests
+
+Run:
+    python -m streamlit run app.py
+
+Customer Help Centre:
+    http://localhost:8501
+
+Admin and Refund Approvals:
+    http://localhost:8501/admin
+
+Backend:
+    http://127.0.0.1:8000
+
+Single-file Streamlit frontend.
+No hardcoded demo customers.
+No new backend endpoints.
+
+Note:
+Guest sessions are not authenticated customer accounts.
+The approval queue is browser-local because the existing
+backend does not provide a global pending-refunds endpoint.
+Decision history is retained in the current staff session.
+"""
+
 import copy
 import html
 import os
+import re
 import uuid
 from urllib.parse import quote
 
@@ -8,12 +38,12 @@ import requests
 import streamlit as st
 
 
-# ============================================================
-# CONFIGURATION
-# ============================================================
+# =========================================================
+# PAGE CONFIGURATION
+# =========================================================
 
 st.set_page_config(
-    page_title="Saath | Customer Support",
+    page_title="Saath | Customer Care",
     page_icon="🛍️",
     layout="wide",
     initial_sidebar_state="collapsed",
@@ -26,55 +56,105 @@ API_URL = os.environ.get(
     "http://127.0.0.1:8000"
 ).rstrip("/")
 
-CUSTOMERS = ("CUST-1", "CUST-2")
-
 MAX_CHARS = 4000
 
 QUICK_LABELS = (
-    "Track order ORD-5005",
-    "What is the return policy?",
-    "Refund for damaged order ORD-5001",
-    "Speak to a human",
+    "Track my order",
+    "Returns policy",
+    "Refund or damaged item",
+    "Talk to support",
 )
 
 QUICK_PROMPTS = (
-    "Mera order ORD-5005 kahan hai?",
+    "Mera order kahan hai?",
     "Return kitne din me kar sakte hain?",
-    "ORD-5001 damaged aaya hai, refund chahiye",
+    "Mera order damaged aaya hai, refund chahiye",
     "Mujhe insaan se baat karni hai",
 )
 
 
-# ============================================================
-# BROWSER LOCAL STORAGE
-# ============================================================
+# =========================================================
+# BROWSER STORAGE AND GUEST IDENTITY
+# =========================================================
+
+def valid_guest(value):
+    return (
+        isinstance(value, str)
+        and re.fullmatch(
+            r"GUEST-[0-9a-f]{32}", value
+        ) is not None
+    )
+
 
 BROWSER_JS = r"""
 export default function(component) {
-    const { data, parentElement, setStateValue } = component;
-    const node = parentElement.querySelector("#saath-storage-bridge");
-    const key = "saath-support:streamlit:v1";
+
+    const {
+        data,
+        parentElement,
+        setStateValue
+    } = component;
+
+    const node = parentElement.querySelector(
+        "#saath-storage-bridge"
+    );
+
+    const key = "saath-support:streamlit:v2";
+
     let available = true;
 
+    function validGuest(value) {
+        return typeof value === "string" &&
+            /^GUEST-[0-9a-f]{32}$/.test(value);
+    }
+
     function read() {
+
+        const seed = data.guest_id;
+
         try {
+
             const saved = JSON.parse(
                 window.localStorage.getItem(key) || "{}"
             );
 
-            return {
-                threads: saved.threads &&
-                    typeof saved.threads === "object"
-                    ? saved.threads : {},
+            if (!validGuest(saved.guest_id)) {
 
-                pending: Array.isArray(saved.pending)
-                    ? saved.pending : []
+                const initial = {
+                    guest_id: seed,
+                    threads: {},
+                    pending: []
+                };
+
+                window.localStorage.setItem(
+                    key,
+                    JSON.stringify(initial)
+                );
+
+                return initial;
+            }
+
+            return {
+                guest_id: saved.guest_id,
+
+                threads:
+                    saved.threads &&
+                    typeof saved.threads === "object"
+                    ? saved.threads
+                    : {},
+
+                pending:
+                    Array.isArray(saved.pending)
+                    ? saved.pending
+                    : []
             };
 
         } catch (_) {
+
             available = false;
 
             return node._fallback || {
+                guest_id: seed,
                 threads: {},
                 pending: []
             };
@@ -83,7 +163,18 @@ export default function(component) {
 
     function apply(state, cmd) {
 
+        if (
+            cmd.customer &&
+            cmd.customer !== state.guest_id
+        ) return;
+
+        if (
+            cmd.entry &&
+            cmd.entry.customer_id !== state.guest_id
+        ) return;
+
         if (cmd.op === "set_thread") {
+
             state.threads[cmd.customer] = cmd.thread;
         }
 
@@ -91,17 +182,21 @@ export default function(component) {
             cmd.op === "clear_thread" &&
             state.threads[cmd.customer] === cmd.thread
         ) {
+
             delete state.threads[cmd.customer];
         }
 
         if (cmd.op === "put_pending") {
+
             state.pending = state.pending.filter(
                 p => p.thread_id !== cmd.entry.thread_id
             );
+
             state.pending.push(cmd.entry);
         }
 
         if (cmd.op === "remove_pending") {
+
             state.pending = state.pending.filter(
                 p => !(
                     p.thread_id === cmd.thread &&
@@ -114,9 +209,11 @@ export default function(component) {
         }
 
         if (cmd.op === "decision_sent") {
+
             state.pending = state.pending.map(
-                p => p.thread_id === cmd.thread &&
-                     p.agent_count_before === cmd.before
+                p =>
+                    p.thread_id === cmd.thread &&
+                    p.agent_count_before === cmd.before
                     ? {...p, decision_sent: true}
                     : p
             );
@@ -124,12 +221,17 @@ export default function(component) {
     }
 
     const commands = Array.isArray(data?.commands)
-        ? data.commands : [];
+        ? data.commands
+        : [];
 
     const state = read();
+
+    node._fallback = state;
+
     const ack = [];
 
     if (!node._applied) {
+
         node._applied = new Set();
     }
 
@@ -138,8 +240,11 @@ export default function(component) {
     for (const cmd of commands) {
 
         if (!node._applied.has(cmd.id)) {
+
             apply(state, cmd);
+
             node._applied.add(cmd.id);
+
             changed = true;
         }
 
@@ -151,12 +256,14 @@ export default function(component) {
         node._fallback = state;
 
         try {
+
             window.localStorage.setItem(
                 key,
                 JSON.stringify(state)
             );
 
         } catch (_) {
+
             available = false;
         }
     }
@@ -172,7 +279,9 @@ export default function(component) {
         const fingerprint = JSON.stringify(payload);
 
         if (node._last !== fingerprint) {
+
             node._last = fingerprint;
+
             setStateValue("snapshot", payload);
         }
     }
@@ -180,25 +289,111 @@ export default function(component) {
     send(state);
 
     const listener = (event) => {
+
         if (event.key === key || event.key === null) {
+
             send(read());
         }
     };
 
+    // Scroll automatically when a new message arrives.
+
+    let scrollFrame = 0;
+
+    function scrollLatest() {
+
+        const chat = document.querySelector(
+            ".st-key-chat_surface"
+        );
+
+        if (!chat) return;
+
+        const messages = chat.querySelectorAll(
+            ".message, .blocked"
+        );
+
+        const last = messages[messages.length - 1];
+
+        const review = chat.querySelector(".review");
+
+        const typing = chat.querySelector(".typing");
+
+        if (!last && !review && !typing) {
+
+            node._scrollSignature = "";
+
+            return;
+        }
+
+        const signature = JSON.stringify([
+            chat.querySelector(".chat-heading p")?.textContent,
+            messages.length,
+            last?.textContent,
+            review?.textContent,
+            Boolean(typing)
+        ]);
+
+        if (node._scrollSignature === signature) return;
+
+        const target =
+            chat.querySelector('[data-testid="stChatInput"]')
+            || typing
+            || review
+            || last;
+
+        if (target) {
+
+            node._scrollSignature = signature;
+
+            target.scrollIntoView({
+                block: "nearest",
+                behavior: "auto"
+            });
+        }
+    }
+
+    function requestScroll() {
+
+        cancelAnimationFrame(scrollFrame);
+
+        scrollFrame = requestAnimationFrame(scrollLatest);
+    }
+
+    const scrollObserver = new MutationObserver(
+        requestScroll
+    );
+
+    scrollObserver.observe(document.body, {
+        childList: true,
+        subtree: true,
+        characterData: true
+    });
+
+    requestScroll();
+
     window.addEventListener("storage", listener);
 
     return () => {
+
         window.removeEventListener("storage", listener);
+
+        scrollObserver.disconnect();
+
+        cancelAnimationFrame(scrollFrame);
     };
 }
 """
 
+
 if not hasattr(st.components, "v2"):
+
     st.error(
-        "Please update Streamlit using: "
+        "Please update Streamlit: "
         "python -m pip install --upgrade streamlit"
     )
+
     st.stop()
+
 
 storage_component = st.components.v2.component(
     "saath_browser_store",
@@ -210,14 +405,16 @@ storage_component = st.components.v2.component(
 )
 
 
-# ============================================================
-# SESSION STATE
-# ============================================================
+# =========================================================
+# SESSION MANAGEMENT
+# =========================================================
 
 def empty_store():
+
     return {
+        "guest_id": None,
         "threads": {},
-        "pending": []
+        "pending": [],
     }
 
 
@@ -228,6 +425,13 @@ def normalize_store(raw):
     if not isinstance(raw, dict):
         return result
 
+    guest_id = raw.get("guest_id")
+
+    if not valid_guest(guest_id):
+        return result
+
+    result["guest_id"] = guest_id
+
     threads = raw.get("threads", {})
 
     if isinstance(threads, dict):
@@ -235,7 +439,7 @@ def normalize_store(raw):
         result["threads"] = {
             customer: thread
             for customer, thread in threads.items()
-            if customer in CUSTOMERS
+            if customer == guest_id
             and isinstance(thread, str)
             and thread
         }
@@ -246,7 +450,7 @@ def normalize_store(raw):
 
             if (
                 isinstance(rec, dict)
-                and rec.get("customer_id") in CUSTOMERS
+                and rec.get("customer_id") == guest_id
                 and isinstance(rec.get("thread_id"), str)
                 and rec["thread_id"]
                 and type(rec.get("agent_count_before")) is int
@@ -268,8 +472,11 @@ def normalize_store(raw):
 def apply_command(store, command):
 
     op = command["op"]
+
     thread = command.get("thread")
+
     customer = command.get("customer")
+
     before = command.get("before")
 
     if op == "set_thread":
@@ -325,7 +532,7 @@ def initialize():
         "storage_ready": False,
         "storage_available": True,
         "chat_cache": {},
-        "chat_customer": CUSTOMERS[0],
+        "guest_seed": "GUEST-" + uuid.uuid4().hex,
         "queued_send": None,
         "chat_notices": {},
         "admin_results": {},
@@ -345,7 +552,10 @@ def synchronize_browser():
     commands = st.session_state.storage_commands
 
     result = storage_component(
-        data={"commands": commands},
+        data={
+            "commands": commands,
+            "guest_id": st.session_state.guest_seed,
+        },
         default={"snapshot": None},
         key="saath_browser_storage",
         height=1,
@@ -366,15 +576,38 @@ def synchronize_browser():
 
     fresh = normalize_store(snapshot)
 
+    if not valid_guest(fresh["guest_id"]):
+        return
+
+    old_guest = st.session_state.store.get("guest_id")
+
+    if old_guest and old_guest != fresh["guest_id"]:
+
+        st.session_state.chat_cache.clear()
+        st.session_state.chat_notices.clear()
+        st.session_state.admin_results.clear()
+        st.session_state.admin_confirm.clear()
+        st.session_state.admin_errors.clear()
+
+        st.session_state.queued_send = None
+
+        remaining = []
+
     for command in remaining:
+
         apply_command(fresh, command)
 
     st.session_state.store = fresh
+
     st.session_state.storage_commands = remaining
+
+    st.session_state.guest_seed = fresh["guest_id"]
+
     st.session_state.storage_ready = True
 
     st.session_state.storage_available = snapshot.get(
-        "available", True
+        "available",
+        True,
     )
 
 
@@ -383,14 +616,17 @@ def enqueue(op, **kwargs):
     command = {
         "id": uuid.uuid4().hex,
         "op": op,
-        **kwargs
+        **kwargs,
     }
 
-    apply_command(st.session_state.store, command)
+    apply_command(
+        st.session_state.store,
+        command,
+    )
 
     st.session_state.storage_commands = [
         *st.session_state.storage_commands,
-        command
+        command,
     ]
 
 
@@ -402,7 +638,7 @@ def pending_for(customer, thread):
             if p["customer_id"] == customer
             and p["thread_id"] == thread
         ),
-        None
+        None,
     )
 
 
@@ -414,15 +650,16 @@ def review_key(pending):
     )
 
 
-# ============================================================
-# FASTAPI COMMUNICATION
-# ============================================================
+# =========================================================
+# FASTAPI INTEGRATION
+# =========================================================
 
 class APIError(Exception):
 
     def __init__(self, status):
 
         super().__init__(f"HTTP {status}")
+
         self.status = status
 
 
@@ -433,7 +670,7 @@ def api(
     payload=None,
     params=None,
     headers=None,
-    timeout=90
+    timeout=90,
 ):
 
     response = requests.request(
@@ -446,6 +683,7 @@ def api(
     )
 
     if not response.ok:
+
         raise APIError(response.status_code)
 
     return response.json()
@@ -459,7 +697,7 @@ def check_health():
         result = api(
             "GET",
             "/health",
-            timeout=4
+            timeout=4,
         )
 
         status = result.get("status")
@@ -518,7 +756,10 @@ def count_agents(messages):
 
 def reconcile_pending(customer, thread, messages):
 
-    pending = pending_for(customer, thread)
+    pending = pending_for(
+        customer,
+        thread,
+    )
 
     if (
         pending
@@ -528,7 +769,7 @@ def reconcile_pending(customer, thread, messages):
         enqueue(
             "remove_pending",
             thread=thread,
-            before=pending["agent_count_before"]
+            before=pending["agent_count_before"],
         )
 
         st.session_state.chat_notices[customer] = (
@@ -545,19 +786,19 @@ def clear_missing(customer, thread):
     enqueue(
         "clear_thread",
         customer=customer,
-        thread=thread
+        thread=thread,
     )
 
     enqueue(
         "remove_pending",
-        thread=thread
+        thread=thread,
     )
 
     st.session_state.chat_cache[customer] = {
         "thread": None,
         "messages": [],
         "error": "",
-        "ready": True
+        "ready": True,
     }
 
     st.session_state.chat_notices[customer] = (
@@ -567,7 +808,10 @@ def clear_missing(customer, thread):
 
 def history_sync(customer, thread):
 
-    cache = st.session_state.chat_cache.get(customer, {})
+    cache = st.session_state.chat_cache.get(
+        customer,
+        {},
+    )
 
     if not thread:
 
@@ -575,43 +819,50 @@ def history_sync(customer, thread):
             "thread": None,
             "messages": [],
             "error": "",
-            "ready": True
+            "ready": True,
         }
 
         return
 
     try:
 
-        messages = get_history(customer, thread)
+        messages = get_history(
+            customer,
+            thread,
+        )
 
         st.session_state.chat_cache[customer] = {
             "thread": thread,
             "messages": messages,
             "error": "",
-            "ready": True
+            "ready": True,
         }
 
-        reconcile_pending(customer, thread, messages)
+        reconcile_pending(
+            customer,
+            thread,
+            messages,
+        )
 
     except APIError as error:
 
         if error.status == 404:
+
             clear_missing(customer, thread)
+
             return
 
         st.session_state.chat_cache[customer] = {
             "thread": thread,
-
             "messages": (
                 cache.get("messages", [])
-                if cache.get("thread") == thread else []
+                if cache.get("thread") == thread
+                else []
             ),
-
             "error": (
                 f"Could not load conversation "
                 f"(HTTP {error.status})."
             ),
-
             "ready": False,
         }
 
@@ -619,58 +870,60 @@ def history_sync(customer, thread):
 
         st.session_state.chat_cache[customer] = {
             "thread": thread,
-
             "messages": (
                 cache.get("messages", [])
-                if cache.get("thread") == thread else []
+                if cache.get("thread") == thread
+                else []
             ),
-
             "error": (
                 "Could not load conversation. "
                 "Check your connection."
             ),
-
             "ready": False,
         }
 
 
-# ============================================================
-# PREMIUM FRONTEND CSS
-# ============================================================
+# =========================================================
+# PREMIUM UI AND DESIGN SYSTEM
+# =========================================================
 
 CSS = """
 <style>
 
+/* ------------------- COLORS ------------------- */
+
 :root {
-    --ink: #25243b;
-    --indigo: #292641;
-    --gold: #edc98b;
-    --gold-dark: #91601f;
-    --paper: #fffdf9;
-    --muted: #706b78;
-    --line: #e6dfd4;
+
+    --ink: #252443;
+    --indigo: #29234e;
+    --paper: #fffdfa;
+    --muted: #61596f;
+    --line: #e8dfd9;
+
+    --pink: #9a1b5c;
+    --teal: #116274;
+    --marigold: #d89621;
+    --gold: #f3c974;
 }
 
 
-/* ----------------------------------------------------------
-   GLOBAL BACKGROUND
----------------------------------------------------------- */
+/* ------------------- APP ------------------- */
 
 .stApp,
 [data-testid="stAppViewContainer"] {
 
     background:
         radial-gradient(
-            ellipse at 93% 4%,
-            #eee1cb 0%,
-            transparent 43%
+            ellipse at 98% 3%,
+            #fbe7c8 0%,
+            transparent 44%
         ),
         radial-gradient(
-            ellipse at 2% 96%,
-            #e6e4ef 0%,
-            transparent 42%
+            ellipse at 0% 92%,
+            #eadff4 0%,
+            transparent 43%
         ),
-        #f7f4ee !important;
+        #faf7f2 !important;
 
     color: var(--ink) !important;
 }
@@ -686,7 +939,6 @@ CSS = """
         "Noto Sans Devanagari",
         "Nirmala UI",
         "Segoe UI",
-        system-ui,
         sans-serif !important;
 }
 
@@ -694,6 +946,7 @@ CSS = """
 .stApp h2,
 .stApp h3,
 .stApp p {
+
     color: var(--ink);
 }
 
@@ -701,11 +954,14 @@ CSS = """
 .block-container {
 
     max-width: 1340px !important;
+
     padding: 1.7rem 2.6rem 3rem !important;
 }
 
 [data-testid="stHeader"] {
+
     background: transparent !important;
+
     height: 0;
 }
 
@@ -713,31 +969,37 @@ CSS = """
 [data-testid="stDecoration"],
 footer,
 #MainMenu {
+
     display: none !important;
 }
 
 [data-testid="stVerticalBlock"] {
+
     gap: .85rem;
 }
 
 .st-key-saath_browser_storage {
+
     height: 0 !important;
+
     min-height: 0 !important;
+
     overflow: hidden;
 }
 
 
-/* ----------------------------------------------------------
-   BRAND HEADER
----------------------------------------------------------- */
+/* ------------------- BRAND ------------------- */
 
 .topbar {
 
     display: flex;
+
     align-items: center;
+
     justify-content: space-between;
 
     gap: 1.25rem;
+
     padding: .05rem 0 .95rem;
 
     border-bottom: 1px solid #d9d1c4;
@@ -746,25 +1008,37 @@ footer,
 .brand {
 
     display: flex;
+
     align-items: center;
+
     gap: 13px;
 }
 
 .brandmark {
 
+    display: grid;
+
+    place-items: center;
+
     width: 48px;
+
     height: 48px;
 
     border-radius: 15px;
 
-    display: grid;
-    place-items: center;
+    background:
+        linear-gradient(
+            145deg,
+            #32275c,
+            #6a3b72
+        );
 
-    background: var(--indigo);
-    color: #f1c37b;
+    color: #ffe5a9;
 
     font-family: Georgia, serif;
+
     font-weight: bold;
+
     font-size: 32px;
 
     box-shadow: 0 5px 15px #27243f22;
@@ -773,95 +1047,106 @@ footer,
 .brandname {
 
     font-size: 2rem;
+
     font-weight: 750;
+
     letter-spacing: -.07em;
+
     line-height: .94;
 }
 
 .brandname b {
+
     color: #ac7025;
 }
 
 .brandsub {
 
     color: var(--muted);
+
     font-size: .73rem;
+
     margin-top: 5px;
 }
-
-
-/* ----------------------------------------------------------
-   BACKEND STATUS
----------------------------------------------------------- */
 
 .connection {
 
     display: flex;
+
     align-items: center;
+
     gap: 8px;
 
     white-space: nowrap;
 
     color: #56485e;
-    font-size: .79rem;
+
+    background: #fffbf4be;
+
     font-weight: 650;
+
+    font-size: .79rem;
 
     padding: .48rem .8rem;
 
     border: 1px solid #dcd4c8;
 
-    background: #fffbf4be;
     border-radius: 40px;
 }
 
 .dot {
 
     width: 8px;
+
     height: 8px;
 
     border-radius: 50%;
-    background: #dda748;
+
+    background: #d69b32;
 
     box-shadow: 0 0 0 4px #f6e6c4;
 }
 
 .dot.offline {
 
-    background: #817888;
+    background: #726777;
+
     box-shadow: none;
 }
 
 
-/* ----------------------------------------------------------
-   NAVIGATION
----------------------------------------------------------- */
+/* ------------------- NAVIGATION ------------------- */
 
 .st-key-nav_row {
 
     gap: .4rem !important;
+
     padding-bottom: .25rem;
 }
 
 [data-testid="stPageLink"] a {
 
     display: flex;
-    gap: .42rem;
+
     align-items: center;
+
+    gap: .42rem;
 
     padding: .52rem .85rem !important;
 
     border-radius: 9px !important;
-    border: 1px solid transparent !important;
 
-    background: transparent !important;
     color: #655e70 !important;
 
     font-weight: 650 !important;
+
+    background: transparent !important;
 }
 
 [data-testid="stPageLink"] a:hover {
 
     background: #e9e2d6 !important;
+
     color: var(--indigo) !important;
 }
 
@@ -871,40 +1156,41 @@ footer,
 [data-testid="stPageLink"] a[kind="pageLink-active"] {
 
     background: #e7e1eb !important;
-    color: var(--indigo) !important;
 
-    border-color: #ded6e4 !important;
+    color: var(--indigo) !important;
 }
 
 
-/* ----------------------------------------------------------
-   INDIGO EDITORIAL SUPPORT PANEL
----------------------------------------------------------- */
+/* ------------------- LEFT PANEL ------------------- */
 
 .st-key-support_panel {
 
     position: relative;
+
     overflow: hidden;
+
     isolation: isolate;
 
     background:
         radial-gradient(
-            ellipse at 105% 8%,
-            #65557566,
-            transparent 65%
+            ellipse at 100% 0%,
+            #98547688 0%,
+            transparent 62%
         ),
         linear-gradient(
-            160deg,
-            #34304e,
-            #24223a 78%
+            150deg,
+            #393067,
+            #27223e 82%
         ) !important;
 
     padding: 1.65rem !important;
 
-    border: 1px solid #48425b !important;
+    border: 1px solid #554269 !important;
+
     border-radius: 25px !important;
 
-    box-shadow: 0 20px 50px -30px #29243f80 !important;
+    box-shadow:
+        0 20px 48px -28px #3c285b99 !important;
 }
 
 .st-key-support_panel::before {
@@ -912,16 +1198,21 @@ footer,
     content: "";
 
     display: block;
+
     position: absolute;
+
     z-index: -1;
 
     width: 300px;
+
     height: 300px;
 
     border: 1px solid #e5b76d32;
+
     border-radius: 50%;
 
     right: -175px;
+
     top: -130px;
 
     box-shadow:
@@ -940,28 +1231,23 @@ footer,
 
     display: block;
 
-    color: #a16b25;
+    color: #efc07d;
 
     font-size: .71rem;
+
     font-weight: 700;
+
     letter-spacing: .11em;
-}
-
-.side-heading .kicker {
-
-    color: #efc07d;
 }
 
 .side-heading h1 {
 
-    font-family:
-        Georgia,
-        "Noto Serif Devanagari",
-        serif !important;
+    font-family: Georgia, serif !important;
 
     font-size: clamp(2.35rem, 3vw, 3.25rem);
 
     font-weight: normal;
+
     line-height: 1.08;
 
     letter-spacing: -.055em;
@@ -973,7 +1259,8 @@ footer,
 
 .side-heading h1 span {
 
-    color: #edc98b;
+    color: #f3c974;
+
     font-style: italic;
 }
 
@@ -982,6 +1269,7 @@ footer,
     color: #d1c9dc !important;
 
     font-size: .91rem;
+
     line-height: 1.65;
 
     margin: 0;
@@ -997,65 +1285,118 @@ footer,
 }
 
 
-/* ----------------------------------------------------------
-   CUSTOMER SELECTOR CARD
----------------------------------------------------------- */
+/* ------------------- SUPPORT TOPICS ------------------- */
 
-.st-key-demo_card {
+.support-topics {
 
-    background: #fffcf40c !important;
+    background: #fffcf40a;
 
-    border: 1px solid #ffffff27 !important;
-    border-radius: 16px !important;
+    border: 1px solid #ffffff24;
 
-    padding: 1rem !important;
+    border-radius: 19px;
 
-    box-shadow: inset 0 1px 0 #ffffff0e !important;
+    padding: 1.1rem;
+
+    margin: .35rem 0 .25rem;
+
+    box-shadow:
+        inset 0 1px 0 #ffffff12;
 }
 
-.demo-title {
+.support-topics h2 {
 
-    font-size: .9rem;
-    font-weight: 720;
+    color: #fff9ee !important;
 
-    color: var(--ink);
+    font-size: 1.05rem;
 
-    margin: 0;
+    font-weight: 750;
+
+    margin: 0 0 .75rem;
+
+    padding: 0;
+
+    letter-spacing: -.02em;
 }
 
-.demo-note {
-
-    font-size: .78rem;
-
-    color: var(--muted);
-
-    line-height: 1.42;
-
-    margin: .2rem 0 .3rem;
-}
-
-.st-key-support_panel .demo-title {
-
-    color: #fff9ee;
-}
-
-.st-key-support_panel .demo-note,
-.st-key-support_panel .chat-foot {
-
-    color: #c8bfd2;
-}
-
-
-/* ----------------------------------------------------------
-   SUPPORT DETAILS
----------------------------------------------------------- */
-
-.guide {
+.support-topic {
 
     display: flex;
 
     align-items: flex-start;
-    gap: .7rem;
+
+    gap: .72rem;
+
+    padding: .8rem 0;
+}
+
+.support-topic + .support-topic {
+
+    border-top: 1px solid #ffffff18;
+}
+
+.support-topic strong {
+
+    display: block;
+
+    color: #fff9ee;
+
+    font-size: .89rem;
+
+    font-weight: 680;
+}
+
+.support-topic small {
+
+    display: block;
+
+    color: #e0d6e9;
+
+    font-size: .78rem;
+
+    line-height: 1.45;
+
+    margin-top: 3px;
+}
+
+.topic-icon {
+
+    display: grid;
+
+    place-items: center;
+
+    flex: 0 0 34px;
+
+    width: 34px;
+
+    height: 34px;
+
+    border-radius: 10px;
+
+    font-size: 1.25rem;
+
+    font-weight: 700;
+
+    color: #2b2244;
+}
+
+.topic-gold {
+
+    background: #f5ce85;
+}
+
+.topic-pink {
+
+    background: #f2b7d6;
+}
+
+.topic-teal {
+
+    background: #a4e1dd;
+}
+
+.guide {
+
+    display: block;
 
     padding: .8rem .05rem;
 
@@ -1064,6 +1405,7 @@ footer,
     color: var(--muted);
 
     font-size: .8rem;
+
     line-height: 1.45;
 }
 
@@ -1071,94 +1413,105 @@ footer,
 
     display: block;
 
-    font-size: .86rem;
-    font-weight: 680;
-
     color: #4d435e;
+
+    font-size: .86rem;
+
+    font-weight: 680;
 
     margin-bottom: 3px;
 }
 
 .st-key-support_panel .guide {
 
-    display: block;
-
     border-color: #ffffff22;
-    color: #c7bfd3;
+
+    color: #e4dbef;
+
+    font-size: .84rem;
 }
 
 .st-key-support_panel .guide strong {
 
     color: #fff7e9;
+
+    font-size: .9rem;
 }
 
-.guide-icon,
-.welcome-icon {
+.language-guide {
 
-    display: none !important;
+    padding-top: 1rem;
 }
 
 
-/* ----------------------------------------------------------
-   MAIN CHAT SURFACE
----------------------------------------------------------- */
+/* ------------------- CHAT PANEL ------------------- */
 
 .st-key-chat_surface,
 .st-key-admin_access {
 
-    background: #fffcf7e8 !important;
+    background: #fffdfa !important;
 
-    border: 1px solid #e1d9cc !important;
+    padding: 1.2rem 1.55rem !important;
+
+    border: 1px solid #eadfd6 !important;
 
     border-radius: 25px !important;
 
     box-shadow:
-        0 18px 60px -30px #352b4d40,
-        inset 0 1px 0 #ffffff !important;
+        0 20px 60px -35px #583b6744 !important;
 
-    padding: 1.2rem 1.55rem !important;
+    min-width: 0;
 }
 
-.st-key-chat_surface {
+.st-key-chat_bar {
 
-    background: #fffdf9e8 !important;
-    border-color: #e6ded3 !important;
+    align-items: center !important;
+
+    border-bottom: 1px solid #ede4df;
+
+    padding-bottom: .85rem;
 }
 
 .chat-heading {
 
     display: flex;
+
     align-items: center;
 
     gap: 13px;
 
-    border-bottom: 1px solid #e9e2d7;
-
-    padding: .05rem .05rem .95rem;
+    min-width: 0;
 }
 
 .avatar {
 
-    background: #ede7f2;
-    color: #443557;
-
     display: grid;
+
     place-items: center;
 
+    background: #ece6f6;
+
+    color: #4c3469;
+
     width: 49px;
+
     height: 49px;
+
     flex: 0 0 49px;
 
     border-radius: 15px;
 
     font-family: Georgia, serif;
+
     font-size: 26px;
+
     font-weight: bold;
 }
 
 .chat-heading h2 {
 
     font-size: 1.17rem;
+
     font-weight: 720;
 
     letter-spacing: -.025em;
@@ -1171,78 +1524,123 @@ footer,
 .chat-heading p {
 
     font-size: .79rem;
+
     color: var(--muted);
 
     margin: 4px 0 0;
 }
 
-.chat-heading .chat-language {
+[class*="st-key-new_chat_"] button {
 
-    margin-left: auto;
+    background: #fffaf1 !important;
 
-    border: 1px solid #e7dfd2;
-    border-radius: 30px;
+    border-color: #dfc79d !important;
 
-    color: #655c71;
+    color: #674819 !important;
 
-    font-size: .71rem;
-    font-weight: 600;
+    white-space: nowrap !important;
 
-    padding: .35rem .65rem;
-
-    white-space: nowrap;
+    min-height: 42px !important;
 }
 
 
-/* ----------------------------------------------------------
-   MINIMAL WELCOME SECTION
----------------------------------------------------------- */
+/* ------------------- HERO ------------------- */
 
-.welcome {
-
-    max-width: 640px;
-
-    margin: 2.15rem auto 1.65rem;
-
-    padding: .6rem 0 1.15rem;
+.festive-welcome {
 
     text-align: center;
+
+    padding: 2rem .15rem;
+
+    margin: 1.25rem auto .75rem;
+
+    max-width: 680px;
 }
 
-.welcome-tag {
+.festive-welcome .namaste {
 
-    color: #986323;
+    display: flex;
 
-    font-size: 1.12rem;
+    align-items: center;
+
+    justify-content: center;
+
+    flex-wrap: wrap;
+
+    gap: .35em;
+
+    font-family: inherit !important;
+
+    font-size: clamp(56px, 4.35vw, 64px);
+
+    font-weight: 800 !important;
+
+    letter-spacing: -.055em;
+
+    line-height: 1.12;
+
+    color: #512659 !important;
+
+    margin: 0 0 .55rem;
+
+    padding: 0;
+}
+
+.namaste-word {
+
+    color: #512659;
+}
+
+@supports (background-clip: text)
+or (-webkit-background-clip: text) {
+
+    .namaste-word {
+
+        background:
+            linear-gradient(
+                100deg,
+                #35235a 0%,
+                #81205f 58%,
+                #a51d62 100%
+            );
+
+        background-clip: text;
+
+        -webkit-background-clip: text;
+
+        -webkit-text-fill-color: transparent;
+    }
+}
+
+.namaste-emoji {
+
+    font-size: .68em;
+
+    letter-spacing: 0;
+
+    -webkit-text-fill-color: initial;
+}
+
+.festive-welcome h2 {
+
+    font-family: inherit;
+
+    font-size: clamp(1.25rem, 2.1vw, 1.8rem);
+
     font-weight: 650;
 
-    margin-bottom: .8rem;
+    letter-spacing: -.025em;
+
+    color: #322c4d !important;
+
+    margin: .2rem 0 .7rem;
 }
 
-.welcome h2 {
+.festive-welcome p {
 
-    font-family:
-        Georgia,
-        "Noto Serif Devanagari",
-        serif;
+    color: #61596f !important;
 
-    font-size: clamp(2.1rem, 3.7vw, 3.5rem);
-
-    color: #29263f !important;
-
-    font-weight: normal;
-
-    line-height: 1.08;
-    letter-spacing: -.05em;
-
-    margin: 0 0 .75rem;
-}
-
-.welcome p {
-
-    font-size: .93rem;
-
-    color: #706b78 !important;
+    font-size: .92rem;
 
     line-height: 1.6;
 
@@ -1252,43 +1650,87 @@ footer,
 }
 
 
-/* ----------------------------------------------------------
-   SUGGESTED QUESTIONS
----------------------------------------------------------- */
+/* ------------------- QUICK ACTIONS ------------------- */
 
 .quick-label {
 
-    font-size: .85rem;
-    font-weight: 650;
+    color: #4b435e;
 
-    color: #655e71;
+    font-size: .85rem;
+
+    font-weight: 700;
 
     margin: .35rem 0 0;
 }
 
-[class*="st-key-quick_"] button {
+.st-key-topic_0 {
 
-    min-height: 54px !important;
+    --topic-bg: #f2edf9;
+    --topic-border: #dfd1ef;
+    --topic-ink: #50317d;
+}
 
-    text-align: left !important;
-    justify-content: flex-start !important;
+.st-key-topic_1 {
 
-    padding: .72rem 1rem !important;
+    --topic-bg: #fff1d6;
+    --topic-border: #f0d5a0;
+    --topic-ink: #785010;
+}
+
+.st-key-topic_2 {
+
+    --topic-bg: #fce7f3;
+    --topic-border: #efc6dd;
+    --topic-ink: #8c1957;
+}
+
+.st-key-topic_3 {
+
+    --topic-bg: #e5f3f6;
+    --topic-border: #c4dfe6;
+    --topic-ink: #125a70;
+}
+
+[class*="st-key-topic_"]
+[data-testid="stButton"] button {
+
+    min-height: 64px !important;
+
+    padding: .85rem .9rem !important;
+
+    border: 1px solid var(--topic-border) !important;
+
+    border-left: 4px solid var(--topic-ink) !important;
 
     border-radius: 13px !important;
 
-    border: 1px solid #e5ddd2 !important;
+    color: var(--topic-ink) !important;
 
-    background: #fffdf9 !important;
-    color: #403653 !important;
+    background: var(--topic-bg) !important;
 
-    box-shadow: 0 3px 8px #44344f08;
-}
-
-[class*="st-key-quick_"] button
-[data-testid="stMarkdownContainer"] {
+    box-shadow:
+        0 6px 16px -12px #2b235b66;
 
     text-align: left !important;
+
+    justify-content: flex-start !important;
+}
+
+[class*="st-key-topic_"] button p,
+[class*="st-key-topic_"]
+button [data-testid="stIconMaterial"] {
+
+    color: var(--topic-ink) !important;
+
+    font-weight: 650 !important;
+
+    text-align: left !important;
+}
+
+[class*="st-key-topic_"]
+button [data-testid="stIconMaterial"] {
+
+    font-size: 1.15rem !important;
 }
 
 [class*="st-key-quick_"] button::after {
@@ -1298,12 +1740,16 @@ footer,
     flex: 0 0 7px;
 
     width: 7px;
+
     height: 7px;
 
     margin-left: auto;
 
-    border-top: 1.5px solid #aa742b;
-    border-right: 1.5px solid #aa742b;
+    border-top:
+        1.5px solid var(--topic-ink);
+
+    border-right:
+        1.5px solid var(--topic-ink);
 
     transform: rotate(45deg);
 }
@@ -1315,26 +1761,29 @@ footer,
     text-align: left !important;
 }
 
-[class*="st-key-quick_"] button p {
+[class*="st-key-topic_"]
+[data-testid="stButton"] button:hover:not(:disabled) {
 
-    text-align: left !important;
+    filter: brightness(.97);
+
+    box-shadow:
+        0 6px 18px -12px #33224a99;
 }
 
-[class*="st-key-quick_"] button:disabled {
+[class*="st-key-topic_"] button:disabled {
 
-    opacity: .6 !important;
+    opacity: .75 !important;
 
-    box-shadow: none !important;
+    cursor: not-allowed;
 }
 
 
-/* ----------------------------------------------------------
-   CONVERSATION BUBBLES
----------------------------------------------------------- */
+/* ------------------- MESSAGES ------------------- */
 
 .transcript {
 
     display: flex;
+
     flex-direction: column;
 
     gap: 1.1rem;
@@ -1345,6 +1794,7 @@ footer,
 .message {
 
     display: flex;
+
     align-items: flex-end;
 
     gap: 9px;
@@ -1364,19 +1814,24 @@ footer,
 
 .msg-avatar {
 
-    width: 32px;
-    height: 32px;
-    flex: 0 0 32px;
-
     display: grid;
+
     place-items: center;
 
+    width: 32px;
+
+    height: 32px;
+
+    flex: 0 0 32px;
+
     background: #ede7f2;
+
     color: #4b3d5c;
 
     border-radius: 10px;
 
     font-size: 15px;
+
     font-family: Georgia, serif;
 }
 
@@ -1391,12 +1846,13 @@ footer,
 
     display: block;
 
-    font-size: .71rem;
     color: #756b80;
 
-    margin: 0 0 5px;
+    font-size: .71rem;
 
     font-weight: 550;
+
+    margin: 0 0 5px;
 }
 
 .customer .msg-name {
@@ -1407,30 +1863,35 @@ footer,
 .bubble {
 
     white-space: pre-wrap;
+
     overflow-wrap: anywhere;
 
-    background: #f0ebe3;
+    background: #f5f0fa;
 
-    border: 1px solid #e6ded2;
+    color: #30283f;
 
-    color: var(--ink);
+    border: 1px solid #e6dcf1;
 
-    border-radius: 16px 16px 16px 5px;
+    border-radius:
+        16px 16px 16px 5px;
 
     padding: .78rem 1rem;
 
     font-size: .94rem;
+
     line-height: 1.65;
 }
 
 .customer .bubble {
 
     background: var(--indigo);
-    color: #fffaf1;
+
+    color: #fffdfa;
 
     border-color: var(--indigo);
 
-    border-radius: 16px 16px 5px 16px;
+    border-radius:
+        16px 16px 5px 16px;
 }
 
 .blocked {
@@ -1445,38 +1906,40 @@ footer,
 }
 
 
-/* ----------------------------------------------------------
-   TYPING ANIMATION
----------------------------------------------------------- */
+/* ------------------- TYPING ------------------- */
 
 .typing {
 
     display: flex;
+
     align-items: center;
 
     gap: 7px;
 
-    color: #6b5d7c;
+    background: #f2eaf7;
 
-    font-size: .85rem;
+    color: #593e70;
 
-    background: #f2ede5;
+    border: 1px solid #e7d8ef;
+
+    border-radius: 12px;
 
     padding: .7rem .85rem;
 
     width: fit-content;
 
-    border-radius: 12px;
+    font-size: .85rem;
 }
 
 .typing i {
 
     width: 6px;
+
     height: 6px;
 
     border-radius: 50%;
 
-    background: #947fa0;
+    background: #8865a0;
 
     animation: pulse 1.2s infinite;
 }
@@ -1494,18 +1957,18 @@ footer,
 @keyframes pulse {
 
     0%, 80%, 100% {
+
         opacity: .4;
     }
 
     40% {
+
         opacity: 1;
     }
 }
 
 
-/* ----------------------------------------------------------
-   REFUND STATUS
----------------------------------------------------------- */
+/* ------------------- STATUS CARDS ------------------- */
 
 .notice,
 .review,
@@ -1522,6 +1985,7 @@ footer,
     color: #72521f;
 
     font-size: .88rem;
+
     line-height: 1.55;
 
     overflow-wrap: anywhere;
@@ -1538,13 +2002,22 @@ footer,
 
 .review {
 
-    border-left: 4px solid #dca039;
+    background: #fff2d5;
+
+    border: 1px solid #dfbf83;
+
+    border-left: 5px solid #bd821d;
+
+    color: #67450f;
+
+    padding: 1rem 1.1rem;
 }
 
 .review strong {
 
-    font-size: 1rem;
-    color: #68491b;
+    font-size: 1.04rem;
+
+    color: #67450f;
 }
 
 .review small {
@@ -1555,7 +2028,7 @@ footer,
 
     font-size: .75rem;
 
-    color: #856835;
+    color: #765425;
 }
 
 .reply-text {
@@ -1565,20 +2038,20 @@ footer,
 
 .decision.approved {
 
-    background: #e9f5ec;
+    background: #e8f5eb;
 
-    border-color: #b6d9bd;
+    border-color: #9dcda9;
 
-    color: #25653d;
+    color: #1f6237;
 }
 
 .decision.rejected {
 
-    background: #fae8e9;
+    background: #fce9ea;
 
-    border-color: #eabfc2;
+    border-color: #e9acb4;
 
-    color: #a02835;
+    color: #922838;
 }
 
 .decision.neutral {
@@ -1607,17 +2080,15 @@ footer,
 }
 
 
-/* ----------------------------------------------------------
-   OFFLINE INDICATOR
----------------------------------------------------------- */
+/* ------------------- CONNECTION ------------------- */
 
 .offline-inline {
 
     display: flex;
 
-    gap: .7rem;
-
     align-items: center;
+
+    gap: .7rem;
 
     color: #73644e;
 
@@ -1633,9 +2104,9 @@ footer,
 
 .st-key-connection_strip {
 
-    background: #fff6e4 !important;
+    background: #fff3d9 !important;
 
-    border: 1px solid #e9d6b6 !important;
+    border: 1px solid #e7ca91 !important;
 
     border-radius: 13px !important;
 
@@ -1659,33 +2130,137 @@ footer,
 }
 
 
-/* ----------------------------------------------------------
-   ADMIN DASHBOARD
----------------------------------------------------------- */
+/* ------------------- STAFF DASHBOARD ------------------- */
 
-.admin-title {
+.staff-banner {
 
-    margin: .4rem 0 .8rem;
+    background:
+        linear-gradient(
+            120deg,
+            #29234e,
+            #53406d
+        );
+
+    color: #fffdfa;
+
+    border-radius: 22px;
+
+    padding: 1.45rem 1.7rem;
+
+    box-shadow:
+        0 14px 34px -24px #34234e88;
 }
 
-.admin-title h1 {
+.staff-banner h1 {
 
-    font-family: Georgia, serif;
+    color: #fffdfa !important;
 
-    font-size: clamp(2.25rem, 4vw, 3.8rem);
+    font-size:
+        clamp(1.8rem, 3vw, 2.65rem);
 
-    font-weight: normal;
+    font-weight: 780;
 
-    letter-spacing: -.06em;
+    letter-spacing: -.045em;
 
-    margin: .2rem 0 .35rem;
+    margin: 0 0 .3rem;
 }
 
-.admin-title p {
+.staff-banner p {
+
+    color: #e9dff1 !important;
+
+    margin: 0;
+}
+
+.staff-summary {
+
+    padding: 1rem 1.2rem;
+
+    border: 1px solid #eadfd6;
+
+    background: #fffdfa;
+
+    border-radius: 16px;
+
+    min-width: 0;
+}
+
+.staff-summary strong {
+
+    display: block;
+
+    font-size: 1.7rem;
+
+    color: #29234e;
+}
+
+.staff-summary span {
+
+    font-size: .8rem;
+
+    color: #61596f;
+
+    font-weight: 650;
+}
+
+.staff-summary.pending {
+
+    border-left: 4px solid #d89621;
+}
+
+.staff-summary.completed {
+
+    border-left: 4px solid #116274;
+}
+
+.staff-latest {
+
+    margin-bottom: .5rem;
+}
+
+.st-key-staff_workspace
+[data-testid="stTabs"] [role="tab"] {
+
+    font-weight: 650 !important;
+
+    color: #29234e !important;
+
+    white-space: normal !important;
+}
+
+.st-key-staff_workspace
+[data-testid="stTabs"]
+[role="tab"][aria-selected="true"] {
+
+    color: #9a1b5c !important;
+}
+
+.st-key-staff_workspace
+[data-baseweb="tab-highlight"] {
+
+    background: #d89621 !important;
+}
+
+.access-title {
+
+    font-size: .9rem;
+
+    font-weight: 720;
+
+    color: var(--ink);
+
+    margin: 0;
+}
+
+.access-note {
+
+    font-size: .78rem;
 
     color: var(--muted);
 
-    margin: 0;
+    line-height: 1.42;
+
+    margin: .2rem 0 .3rem;
 }
 
 .admin-card h3 {
@@ -1695,6 +2270,8 @@ footer,
     font-weight: 740;
 
     margin: 0;
+
+    overflow-wrap: anywhere;
 }
 
 .admin-card p {
@@ -1708,47 +2285,15 @@ footer,
     margin: .25rem 0;
 }
 
-.queue-label {
-
-    display: flex;
-
-    align-items: center;
-
-    justify-content: space-between;
-
-    margin: .45rem 0;
-}
-
-.queue-label h2 {
-
-    font-size: 1.25rem;
-
-    font-weight: 720;
-
-    margin: 0;
-}
-
-.queue-label span {
-
-    font-size: .78rem;
-
-    color: #805f2c;
-
-    background: #f4e6c8;
-
-    border-radius: 99px;
-
-    padding: .28rem .75rem;
-}
-
 .queue-empty {
 
-    min-height: 250px;
-
     display: grid;
+
     place-content: center;
 
     text-align: center;
+
+    min-height: 250px;
 
     border: 1px dashed #d5cab8;
 
@@ -1783,17 +2328,21 @@ footer,
 
     background: var(--paper) !important;
 
-    border: 1px solid var(--line) !important;
+    border: 1px solid #e0d5e7 !important;
 
     border-radius: 20px !important;
 
-    box-shadow: 0 10px 26px -21px #33284677;
+    box-shadow:
+        0 12px 28px -22px #53406766;
+}
+
+[class*="st-key-refund_card_"] .notice {
+
+    border-left: 4px solid #b68327;
 }
 
 
-/* ----------------------------------------------------------
-   BUTTONS
----------------------------------------------------------- */
+/* ------------------- NATIVE BUTTONS ------------------- */
 
 .stButton > button,
 .stFormSubmitButton > button {
@@ -1827,38 +2376,26 @@ footer,
 
     color: var(--indigo) !important;
 
-    box-shadow: 0 5px 15px #47364c0e;
+    box-shadow:
+        0 5px 15px #47364c0e;
 }
 
 .stButton > button[kind="primary"],
 .stFormSubmitButton > button[kind="primary"],
-[data-testid="stBaseButton-primaryFormSubmit"] {
+[data-testid="stBaseButton-primaryFormSubmit"],
+[data-testid="stBaseButton-primary"] {
 
     background: var(--indigo) !important;
 
     color: #fffdf9 !important;
-
-    border-color: var(--indigo) !important;
-}
-
-.stButton > button[data-testid="stBaseButton-primary"],
-.stFormSubmitButton > button[data-testid="stBaseButton-primaryFormSubmit"],
-.stButton > button[data-testid="stBaseButton-primary"]:hover:not(:disabled),
-.stFormSubmitButton > button[data-testid="stBaseButton-primaryFormSubmit"]:hover:not(:disabled),
-.stButton > button[kind="primary"]:hover:not(:disabled),
-.stFormSubmitButton > button[kind="primary"]:hover:not(:disabled) {
-
-    color: #fffdf9 !important;
-
-    background: var(--indigo) !important;
 
     border-color: var(--indigo) !important;
 }
 
 .stButton > button[kind="primary"] p,
 .stFormSubmitButton > button[kind="primary"] p,
-.stButton > button[data-testid="stBaseButton-primary"] p,
-.stFormSubmitButton > button[data-testid="stBaseButton-primaryFormSubmit"] p {
+[data-testid="stBaseButton-primary"] p,
+[data-testid="stBaseButton-primaryFormSubmit"] p {
 
     color: #fffdf9 !important;
 }
@@ -1869,103 +2406,12 @@ footer,
     opacity: .55;
 }
 
+[data-testid="stTextInput"] input {
 
-/* ----------------------------------------------------------
-   CUSTOMER SWITCHING
----------------------------------------------------------- */
+    color: var(--ink) !important;
 
-[data-testid="stRadioGroup"] {
-
-    width: 100% !important;
-
-    display: flex !important;
-
-    gap: 4px !important;
-
-    padding: 4px !important;
-
-    background: #e9e1d7 !important;
-
-    border-radius: 11px !important;
+    background: #fffdf9 !important;
 }
-
-[data-testid="stRadioGroup"] > div {
-
-    flex: 1 !important;
-
-    min-width: 0 !important;
-}
-
-[data-testid="stRadioOption"] {
-
-    display: flex !important;
-
-    justify-content: center !important;
-
-    width: 100% !important;
-
-    padding: .45rem .3rem !important;
-
-    border-radius: 8px !important;
-
-    color: #5b526c !important;
-}
-
-[data-testid="stRadioOption"] > div > div:first-child {
-
-    display: none !important;
-}
-
-[data-testid="stRadioOption"] p {
-
-    font-weight: 650 !important;
-}
-
-[data-testid="stRadioOption"][data-selected="true"] {
-
-    background: var(--indigo) !important;
-}
-
-[data-testid="stRadioOption"][data-selected="true"] p {
-
-    color: #fffdf9 !important;
-}
-
-.st-key-support_panel [data-testid="stRadioGroup"] {
-
-    background: #15132454 !important;
-}
-
-.st-key-support_panel [data-testid="stRadioOption"] p {
-
-    color: #e4dced !important;
-}
-
-.st-key-support_panel
-[data-testid="stRadioOption"][data-selected="true"] {
-
-    background: #edcc94 !important;
-
-    box-shadow: 0 2px 9px #16121e50 !important;
-}
-
-.st-key-support_panel
-[data-testid="stRadioOption"][data-selected="true"] p {
-
-    color: #342640 !important;
-}
-
-[data-testid="stRadioOption"]:focus-within {
-
-    outline: 3px solid #d9a353 !important;
-
-    outline-offset: 2px !important;
-}
-
-
-/* ----------------------------------------------------------
-   CHAT INPUT
----------------------------------------------------------- */
 
 [data-testid="stTextInput"]
 [data-baseweb="input"]:focus-within {
@@ -1979,67 +2425,81 @@ footer,
     border-color: #b18b45 !important;
 }
 
+
+/* ------------------- CHAT INPUT ------------------- */
+
 [data-testid="stChatInput"] {
 
     background: transparent !important;
 }
 
-[data-testid="stChatInput"] textarea {
-
-    color: var(--ink) !important;
-
-    background: transparent !important;
-}
-
-[data-testid="stTextInput"] input {
-
-    color: var(--ink) !important;
-
-    background: #fffdf9 !important;
-}
-
-[data-testid="stChatInput"] > div {
-
-    border-radius: 16px !important;
-
-    background: #f9f5ee !important;
-}
-
+[data-testid="stChatInput"] > div,
 [data-testid="stChatInput"]
 [data-baseweb="textarea"] {
 
+    background: #fffdfa !important;
+
     border-radius: 16px !important;
 
-    background: #fffdf9 !important;
-
-    border-color: #cfc4d8 !important;
+    border-color: #c8bcd9 !important;
 
     box-shadow:
-        0 8px 22px -19px #392c5077,
-        inset 0 1px 2px #3d30580b !important;
+        0 8px 22px -19px #392c5077 !important;
+}
+
+[data-testid="stChatInput"] textarea {
+
+    color: #252443 !important;
+
+    -webkit-text-fill-color:
+        #252443 !important;
+
+    caret-color: #29234e !important;
+
+    background: transparent !important;
+
+    opacity: 1 !important;
+}
+
+[data-testid="stChatInput"]
+textarea::placeholder {
+
+    color: #6c6178 !important;
+
+    -webkit-text-fill-color:
+        #6c6178 !important;
+
+    opacity: 1 !important;
+}
+
+[data-testid="stChatInput"]
+textarea:disabled {
+
+    -webkit-text-fill-color:
+        #6c6178 !important;
 }
 
 [data-testid="stChatInput"] button {
 
-    background: var(--indigo) !important;
+    background: #332653 !important;
 
-    color: #fffaf1 !important;
+    color: #fffdfa !important;
 
     border-radius: 11px !important;
 }
 
 [data-testid="stChatInput"] button:disabled {
 
-    opacity: .45 !important;
+    opacity: .55 !important;
 }
 
 [data-testid="stExpander"] {
 
+    background: #fffdf9 !important;
+
     border-color: #e2d9ce !important;
 
     border-radius: 13px !important;
-
-    background: #fffdf9 !important;
 }
 
 [data-testid="stExpander"] summary {
@@ -2047,27 +2507,28 @@ footer,
     color: var(--ink) !important;
 }
 
+
+/* ------------------- ACCESSIBILITY ------------------- */
+
 .stApp button:focus-visible,
 .stApp a:focus-visible,
 .stApp textarea:focus-visible,
 .stApp input:focus-visible {
 
-    outline: 3px solid #af7d2c !important;
+    outline: 3px solid #8e5d19 !important;
 
     outline-offset: 3px !important;
 }
 
-.stApp [data-testid="stTextInput"] label p {
+.stApp [data-testid="stColumn"] {
 
-    color: var(--ink) !important;
+    min-width: 0 !important;
 }
 
 
-/* ----------------------------------------------------------
-   RESPONSIVE MOBILE DESIGN
----------------------------------------------------------- */
+/* ------------------- RESPONSIVE ------------------- */
 
-@media (max-width: 760px) {
+@media(max-width: 760px) {
 
     [data-testid="stMainBlockContainer"],
     .block-container {
@@ -2083,6 +2544,7 @@ footer,
     .brandmark {
 
         width: 41px;
+
         height: 41px;
 
         border-radius: 12px;
@@ -2102,11 +2564,6 @@ footer,
         padding: .38rem .6rem;
     }
 
-    [data-testid="stHorizontalBlock"]:has(.st-key-support_panel) {
-
-        gap: 1rem !important;
-    }
-
     .st-key-support_panel {
 
         padding: .85rem !important;
@@ -2115,27 +2572,19 @@ footer,
     }
 
     .st-key-support_panel .side-heading,
-    .st-key-support_panel .guide,
     .st-key-support_panel .side-rule {
 
         display: none !important;
     }
 
-    .st-key-support_panel
-    [data-testid="stElementContainer"]:has(.guide),
+    .support-topics {
 
-    .st-key-support_panel
-    [data-testid="stElementContainer"]:has(.side-heading),
-
-    .st-key-support_panel
-    [data-testid="stElementContainer"]:has(.side-rule) {
-
-        display: none !important;
+        padding: .85rem;
     }
 
-    .st-key-demo_card {
+    .support-topic {
 
-        padding: .75rem !important;
+        padding: .6rem 0;
     }
 
     .st-key-chat_surface,
@@ -2146,36 +2595,63 @@ footer,
         border-radius: 19px !important;
     }
 
-    .chat-heading .chat-language {
+    .festive-welcome {
 
-        display: none;
+        margin: .8rem auto .65rem;
+
+        padding: 1rem 0;
     }
 
-    .welcome {
+    .festive-welcome .namaste {
 
-        margin: 1.25rem auto .8rem;
+        font-size:
+            clamp(36px, 8vw, 40px);
 
-        padding: .2rem 0 .6rem;
+        gap: .25em;
     }
 
-    .welcome h2 {
+    .festive-welcome h2 {
 
-        font-size: 2.15rem;
+        font-size: 1.22rem;
     }
 
-    .welcome-tag {
-
-        font-size: 1rem;
-    }
-
-    .welcome p {
+    .festive-welcome p {
 
         font-size: .86rem;
     }
 
-    [class*="st-key-quick_"] button {
+    .st-key-chat_bar {
+
+        flex-wrap: wrap !important;
+    }
+
+    .chat-heading {
+
+        min-width: 0;
+    }
+
+    .avatar {
+
+        width: 38px;
+
+        height: 38px;
+
+        flex: 0 0 38px;
+
+        border-radius: 12px;
+    }
+
+    .chat-heading h2 {
+
+        font-size: 1.05rem;
+    }
+
+    [class*="st-key-topic_"]
+    [data-testid="stButton"] button {
 
         min-height: 54px !important;
+
+        white-space: normal !important;
     }
 
     .bubble-wrap {
@@ -2192,9 +2668,24 @@ footer,
 
         flex-wrap: wrap !important;
     }
+
+    .st-key-chat_surface {
+
+        overflow-wrap: anywhere;
+    }
+
+    .staff-banner {
+
+        padding: 1rem 1.15rem;
+    }
+
+    .staff-summary {
+
+        padding: .85rem;
+    }
 }
 
-@media (prefers-reduced-motion: reduce) {
+@media(prefers-reduced-motion: reduce) {
 
     .typing i {
 
@@ -2206,9 +2697,9 @@ footer,
 """
 
 
-# ============================================================
-# UI HELPER FUNCTIONS
-# ============================================================
+# =========================================================
+# HTML HELPERS
+# =========================================================
 
 def display(markup):
 
@@ -2217,14 +2708,18 @@ def display(markup):
 
 def esc(value):
 
-    return html.escape(str(value), quote=True)
+    return html.escape(
+        str(value),
+        quote=True,
+    )
 
 
 def notice(text, title=None):
 
     heading = (
         f"<strong>{esc(title)}</strong>"
-        if title else ""
+        if title
+        else ""
     )
 
     display(
@@ -2256,23 +2751,27 @@ def messages_markup(messages, admin=False):
 
         role = message["role"]
 
-        if role == "customer":
-
-            name = "Customer" if admin else "You"
-
-        else:
-
-            name = "Agent" if admin else f"{STORE_NAME} support"
+        name = (
+            ("Customer" if admin else "You")
+            if role == "customer"
+            else (
+                "Agent"
+                if admin
+                else f"{STORE_NAME} support"
+            )
+        )
 
         avatar = (
-            '<span class="msg-avatar" aria-hidden="true">S</span>'
-            if role == "agent" else ""
+            '<span class="msg-avatar" '
+            'aria-hidden="true">S</span>'
+            if role == "agent"
+            else ""
         )
 
         parts.append(
             f'<div class="message {role}">'
             f'{avatar}'
-            '<div class="bubble-wrap">'
+            f'<div class="bubble-wrap">'
             f'<span class="msg-name">{esc(name)}</span>'
             f'<div class="bubble">{esc(text)}</div>'
             '</div></div>'
@@ -2285,50 +2784,28 @@ def messages_markup(messages, admin=False):
 
 def review_card(pending):
 
+    reply = pending["review_reply"]
+
     display(
         '<section class="review" '
         'aria-label="Refund under review">'
+
         '<strong>◷ Refund under review</strong>'
-        f'<div class="reply-text">{esc(pending["review_reply"])}</div>'
-        '<small>Waiting for human approval · '
-        'Checking every 5 seconds.</small>'
+
+        f'<div class="reply-text">{esc(reply)}</div>'
+
+        '<small>'
+        'Waiting for human approval. '
+        'We’ll update you here.'
+        '</small>'
+
         '</section>'
     )
 
 
-def connection_strip(customer):
-
-    with st.container(
-        key="connection_strip",
-        horizontal=True,
-        gap="small",
-        vertical_alignment="center",
-    ):
-
-        message = (
-            "Support is temporarily unavailable."
-            if customer
-            else "Start your FastAPI server, then retry."
-        )
-
-        display(
-            '<div class="offline-inline" role="status">'
-            '<span><strong>Backend offline.</strong> '
-            f'{esc(message)}</span></div>'
-        )
-
-        if st.button(
-            "Retry connection",
-            key="retry_backend"
-        ):
-
-            check_health.clear()
-            st.rerun()
-
-
-# ============================================================
-# BACKEND HEALTH AND REFUND POLLING
-# ============================================================
+# =========================================================
+# HEALTH MONITOR AND REFUND POLLING
+# =========================================================
 
 @st.fragment(run_every="15s")
 def health_monitor():
@@ -2343,9 +2820,16 @@ def health_monitor():
 
 
 @st.fragment(run_every="5s")
-def poll_refund(customer, thread, agent_count_before):
+def poll_refund(
+    customer,
+    thread,
+    agent_count_before,
+):
 
-    pending = pending_for(customer, thread)
+    pending = pending_for(
+        customer,
+        thread,
+    )
 
     if (
         not pending
@@ -2356,9 +2840,15 @@ def poll_refund(customer, thread, agent_count_before):
 
     try:
 
-        saved = get_history(customer, thread)
+        saved = get_history(
+            customer,
+            thread,
+        )
 
-        old = st.session_state.chat_cache.get(customer, {})
+        old = st.session_state.chat_cache.get(
+            customer,
+            {},
+        )
 
         if count_agents(saved) > agent_count_before:
 
@@ -2369,7 +2859,11 @@ def poll_refund(customer, thread, agent_count_before):
                 "ready": True,
             }
 
-            reconcile_pending(customer, thread, saved)
+            reconcile_pending(
+                customer,
+                thread,
+                saved,
+            )
 
             st.rerun()
 
@@ -2391,7 +2885,10 @@ def poll_refund(customer, thread, agent_count_before):
 
         if error.status == 404:
 
-            clear_missing(customer, thread)
+            clear_missing(
+                customer,
+                thread,
+            )
 
             st.rerun()
 
@@ -2402,7 +2899,10 @@ def poll_refund(customer, thread, agent_count_before):
                 "Automatic polling will continue."
             )
 
-    except (requests.RequestException, ValueError):
+    except (
+        requests.RequestException,
+        ValueError,
+    ):
 
         notice(
             "Connection problem. "
@@ -2410,9 +2910,9 @@ def poll_refund(customer, thread, agent_count_before):
         )
 
 
-# ============================================================
-# SEND MESSAGE
-# ============================================================
+# =========================================================
+# MESSAGE REQUEST HANDLING
+# =========================================================
 
 def schedule_message(customer, text):
 
@@ -2428,21 +2928,29 @@ def schedule_message(customer, text):
 
     st.session_state.queued_send = {
         "customer": customer,
-        "text": text
+        "text": text,
     }
 
-    st.session_state.chat_notices.pop(customer, None)
+    st.session_state.chat_notices.pop(
+        customer,
+        None,
+    )
 
     st.rerun()
 
 
-def perform_send(customer, thread, messages, text):
+def perform_send(
+    customer,
+    thread,
+    messages,
+    text,
+):
 
     try:
 
         payload = {
             "customer_id": customer,
-            "message": text
+            "message": text,
         }
 
         if thread:
@@ -2452,7 +2960,7 @@ def perform_send(customer, thread, messages, text):
         response = api(
             "POST",
             "/chat",
-            payload=payload
+            payload=payload,
         )
 
         new_thread = response.get("thread_id")
@@ -2465,7 +2973,10 @@ def perform_send(customer, thread, messages, text):
             not isinstance(new_thread, str)
             or not new_thread
             or not isinstance(reply, str)
-            or status not in ("ok", "awaiting_approval")
+            or status not in (
+                "ok",
+                "awaiting_approval",
+            )
         ):
 
             raise ValueError("Invalid chat response")
@@ -2473,14 +2984,14 @@ def perform_send(customer, thread, messages, text):
         enqueue(
             "set_thread",
             customer=customer,
-            thread=new_thread
+            thread=new_thread,
         )
 
         optimistic = [
             *messages,
             {
                 "role": "customer",
-                "text": text
+                "text": text,
             }
         ]
 
@@ -2494,14 +3005,14 @@ def perform_send(customer, thread, messages, text):
                     "agent_count_before": count_agents(messages),
                     "review_reply": reply,
                     "decision_sent": False,
-                }
+                },
             )
 
         else:
 
             optimistic.append({
                 "role": "agent",
-                "text": reply
+                "text": reply,
             })
 
         st.session_state.chat_cache[customer] = {
@@ -2511,7 +3022,10 @@ def perform_send(customer, thread, messages, text):
             "ready": True,
         }
 
-        history_sync(customer, new_thread)
+        history_sync(
+            customer,
+            new_thread,
+        )
 
     except APIError as error:
 
@@ -2533,11 +3047,13 @@ def perform_send(customer, thread, messages, text):
 
             if thread:
 
-                st.session_state.chat_cache[customer]["ready"] = False
+                st.session_state.chat_cache[customer][
+                    "ready"
+                ] = False
 
-                st.session_state.chat_cache[customer]["error"] = (
-                    "Refresh conversation history."
-                )
+                st.session_state.chat_cache[customer][
+                    "error"
+                ] = "Refresh conversation history."
 
     except (
         requests.RequestException,
@@ -2552,11 +3068,13 @@ def perform_send(customer, thread, messages, text):
 
         if thread:
 
-            st.session_state.chat_cache[customer]["ready"] = False
+            st.session_state.chat_cache[customer][
+                "ready"
+            ] = False
 
-            st.session_state.chat_cache[customer]["error"] = (
-                "Refresh conversation history."
-            )
+            st.session_state.chat_cache[customer][
+                "error"
+            ] = "Refresh conversation history."
 
     finally:
 
@@ -2565,22 +3083,63 @@ def perform_send(customer, thread, messages, text):
     st.rerun()
 
 
-# ============================================================
-# CUSTOMER PAGE
-# ============================================================
+# =========================================================
+# CONNECTION ERROR COMPONENT
+# =========================================================
+
+def connection_strip(customer):
+
+    with st.container(
+        key="connection_strip",
+        horizontal=True,
+        gap="small",
+        vertical_alignment="center",
+    ):
+
+        display(
+            '<div class="offline-inline" role="status">'
+
+            + (
+                '<span><strong>Support is offline.</strong> '
+                if customer
+                else '<span><strong>Backend offline.</strong> '
+            )
+
+            + (
+                'Support is temporarily unavailable.'
+                if customer
+                else 'Start your FastAPI server, then retry.'
+            )
+
+            + '</span></div>'
+        )
+
+        if st.button(
+            "Retry connection",
+            key="retry_backend",
+        ):
+
+            check_health.clear()
+
+            st.rerun()
+
+
+# =========================================================
+# CUSTOMER HELP CENTRE
+# =========================================================
 
 def customer_page():
+
+    customer = st.session_state.store["guest_id"]
 
     busy = st.session_state.queued_send is not None
 
     side, main = st.columns(
         [1.04, 2.65],
-        gap="medium"
+        gap="medium",
     )
 
-    # --------------------------------------------------------
-    # LEFT SUPPORT PANEL
-    # --------------------------------------------------------
+    # LEFT PANEL
 
     with side:
 
@@ -2588,87 +3147,141 @@ def customer_page():
 
             display(
                 '<div class="side-heading">'
+
                 '<span class="kicker">CUSTOMER CARE</span>'
+
                 '<h1>Support,<br>'
                 '<span>made simple.</span></h1>'
-                '<p>Orders, delivery, returns and refunds — '
+
+                '<p>Orders, returns and refunds — '
                 'in one place.</p>'
+
                 '</div>'
+
                 '<div class="side-rule"></div>'
             )
 
-            with st.container(key="demo_card"):
+            display(
+                '<section class="support-topics" '
+                'aria-label="Support topics">'
 
-                display(
-                    '<div class="demo-title">Demo customer</div>'
-                    '<div class="demo-note">Demo, not real login</div>'
-                )
+                '<h2>Here to help</h2>'
 
-                if "customer_picker" not in st.session_state:
+                '<div class="support-topic">'
 
-                    st.session_state.customer_picker = (
-                        st.session_state.chat_customer
-                    )
+                '<span class="topic-icon topic-gold" '
+                'aria-hidden="true">→</span>'
 
-                customer = st.radio(
-                    "Select demo customer",
-                    CUSTOMERS,
-                    key="customer_picker",
-                    horizontal=True,
-                    label_visibility="collapsed",
-                    disabled=busy,
-                )
+                '<div>'
 
-                st.session_state.chat_customer = customer
+                '<strong>Orders &amp; delivery</strong>'
 
-                display(
-                    '<div class="chat-foot">'
-                    'Conversations are kept separate.'
-                    '</div>'
-                )
+                '<small>Track a package or ask about '
+                'shipping.</small>'
+
+                '</div></div>'
+
+                '<div class="support-topic">'
+
+                '<span class="topic-icon topic-pink" '
+                'aria-hidden="true">↺</span>'
+
+                '<div>'
+
+                '<strong>Returns &amp; refunds</strong>'
+
+                '<small>Get help with eligibility '
+                'and damaged items.</small>'
+
+                '</div></div>'
+
+                '<div class="support-topic">'
+
+                '<span class="topic-icon topic-teal" '
+                'aria-hidden="true">♡</span>'
+
+                '<div>'
+
+                '<strong>Human review</strong>'
+
+                '<small>Some refunds need a team '
+                'decision.</small>'
+
+                '</div></div>'
+
+                '</section>'
+            )
 
             display(
-                '<div class="guide">'
-                '<div><strong>Languages</strong>'
-                'English, Hindi, Hinglish</div></div>'
+                '<div class="guide language-guide">'
 
-                '<div class="guide">'
-                '<div><strong>Human review</strong>'
-                'Some refunds require a human decision.'
+                '<div>'
+
+                '<strong>Your language, your way</strong>'
+
+                'English · Hindi · Hinglish'
+
                 '</div></div>'
             )
 
-    # --------------------------------------------------------
-    # CUSTOMER CHAT HISTORY
-    # --------------------------------------------------------
+    # LOAD CONVERSATION
 
-    thread = st.session_state.store["threads"].get(customer)
+    thread = st.session_state.store["threads"].get(
+        customer
+    )
 
-    cache = st.session_state.chat_cache.get(customer)
+    cache = st.session_state.chat_cache.get(
+        customer
+    )
 
-    if cache is None or cache.get("thread") != thread:
+    if (
+        cache is None
+        or cache.get("thread") != thread
+    ):
 
-        with st.spinner("Loading conversation…"):
+        with st.spinner(
+            "Loading conversation…"
+        ):
 
-            history_sync(customer, thread)
+            history_sync(
+                customer,
+                thread,
+            )
 
         if st.session_state.storage_commands:
 
             st.rerun()
 
-    cache = st.session_state.chat_cache.get(customer, {})
+    cache = st.session_state.chat_cache.get(
+        customer,
+        {},
+    )
 
-    thread = st.session_state.store["threads"].get(customer)
+    thread = st.session_state.store["threads"].get(
+        customer
+    )
 
-    history = cache.get("messages", [])
+    history = cache.get(
+        "messages",
+        [],
+    )
 
-    pending = pending_for(customer, thread)
+    pending = pending_for(
+        customer,
+        thread,
+    )
 
     queued = st.session_state.queued_send
 
     sending = bool(
         queued
         and queued["customer"] == customer
+    )
+
+    started = bool(
+        history
+        or pending
+        or sending
     )
 
     unavailable = (
@@ -2678,48 +3291,115 @@ def customer_page():
         or not cache.get("ready", False)
     )
 
-    # --------------------------------------------------------
-    # MAIN CHAT SPACE
-    # --------------------------------------------------------
+    # MAIN CHAT PANEL
 
     with main:
 
-        with st.container(key="chat_surface"):
+        with st.container(
+            key="chat_surface"
+        ):
 
-            display(
-                '<div class="chat-heading">'
-                '<span class="avatar" aria-hidden="true">S</span>'
-                f'<div><h2>{esc(STORE_NAME)} Support</h2>'
-                f'<p>{esc(customer)} · Customer care</p></div>'
-                '<span class="chat-language">'
-                'Multilingual support'
-                '</span></div>'
-            )
+            # HEADER
+
+            with st.container(
+                key="chat_bar",
+                horizontal=True,
+                gap="small",
+                vertical_alignment="center",
+            ):
+
+                heading = f"{STORE_NAME} Support"
+
+                subtitle = (
+                    "Guest conversation"
+                    if started
+                    else "Customer care"
+                )
+
+                display(
+                    '<div class="chat-heading">'
+
+                    '<span class="avatar" '
+                    'aria-hidden="true">S.</span>'
+
+                    f'<div><h2>{esc(heading)}</h2>'
+
+                    f'<p>{esc(subtitle)}</p>'
+
+                    '</div></div>'
+                )
+
+                if st.button(
+                    "New chat",
+                    icon=":material/add:",
+                    key=f"new_chat_{customer}",
+                    disabled=(
+                        not thread
+                        or bool(pending)
+                        or busy
+                    ),
+                    help=(
+                        "Start a new conversation. "
+                        "Pending refunds must finish first."
+                    ),
+                ):
+
+                    enqueue(
+                        "clear_thread",
+                        customer=customer,
+                        thread=thread,
+                    )
+
+                    st.session_state.chat_cache[customer] = {
+                        "thread": None,
+                        "messages": [],
+                        "error": "",
+                        "ready": True,
+                    }
+
+                    st.session_state.chat_notices.pop(
+                        customer,
+                        None,
+                    )
+
+                    st.rerun()
+
+            # CONNECTION STATUS
 
             if not st.session_state.online:
 
-                connection_strip(customer=True)
+                connection_strip(
+                    customer=True
+                )
 
-            # Welcome section
+            # WELCOME HERO
 
-            if (
-                not history
-                and not pending
-                and not sending
-                and cache.get("ready")
-            ):
+            if not started and cache.get("ready"):
 
                 display(
-                    '<div class="welcome">'
-                    '<div class="welcome-tag">नमस्ते!</div>'
-                    '<h2>How can we help?</h2>'
-                    '<p>Ask us anything about your order. '
-                    'From delivery to refunds, '
-                    'we are here to help.</p>'
+                    '<div class="welcome festive-welcome">'
+
+                    '<h1 class="namaste">'
+
+                    '<span class="namaste-word">'
+                    'Namaste!'
+                    '</span>'
+
+                    '<span class="namaste-emoji" '
+                    'aria-hidden="true">🙏</span>'
+
+                    '</h1>'
+
+                    '<h2>Aapki kya madad karein?</h2>'
+
+                    '<p>Ask about your order, a return '
+                    'or anything else. '
+                    'We’re here to help.</p>'
+
                     '</div>'
                 )
 
-            # Conversation
+            # DISPLAY EXISTING MESSAGES
 
             if history or sending:
 
@@ -2729,27 +3409,34 @@ def customer_page():
 
                     visible.append({
                         "role": "customer",
-                        "text": queued["text"]
+                        "text": queued["text"],
                     })
 
-                display(messages_markup(visible))
+                display(
+                    messages_markup(visible)
+                )
 
-            # Typing indicator
+            # TYPING ANIMATION
 
             if sending:
 
                 display(
                     '<div class="typing" role="status">'
+
                     '<i></i><i></i><i></i>'
+
                     'Preparing your reply…'
+
                     '</div>'
                 )
 
-            # Refund review
+            # REFUND REVIEW
 
             if pending:
 
-                review_card(pending)
+                review_card(
+                    pending
+                )
 
                 poll_refund(
                     customer,
@@ -2757,78 +3444,105 @@ def customer_page():
                     pending["agent_count_before"],
                 )
 
-            # Suggested questions
+            # SUGGESTED QUESTIONS
 
-            elif not sending and cache.get("ready"):
+            elif not started and cache.get("ready"):
 
                 display(
                     '<div class="quick-label">'
-                    'Suggested questions'
+
+                    'What can we help with?'
+
                     '</div>'
                 )
 
-                for i in range(0, len(QUICK_PROMPTS), 2):
+                icons = (
+                    ":material/local_shipping:",
+                    ":material/assignment_return:",
+                    ":material/currency_rupee:",
+                    ":material/support_agent:",
+                )
 
-                    columns = st.columns(
+                for i in range(
+                    0,
+                    len(QUICK_PROMPTS),
+                    2,
+                ):
+
+                    cols = st.columns(
                         2,
-                        gap="small"
+                        gap="small",
                     )
 
-                    for j, col in enumerate(columns):
+                    for j, col in enumerate(cols):
 
-                        prompt = QUICK_PROMPTS[i + j]
+                        index = i + j
+
+                        prompt = QUICK_PROMPTS[index]
 
                         with col:
 
-                            if st.button(
-                                QUICK_LABELS[i + j],
-                                key=f"quick_{customer}_{i+j}",
-                                use_container_width=True,
-                                disabled=unavailable,
+                            with st.container(
+                                key=f"topic_{index}"
                             ):
 
-                                schedule_message(
-                                    customer,
-                                    prompt
-                                )
+                                if st.button(
+                                    QUICK_LABELS[index],
+                                    icon=icons[index],
+                                    help=prompt,
+                                    key=f"quick_{customer}_{index}",
+                                    use_container_width=True,
+                                    disabled=unavailable,
+                                ):
 
-            # History errors
+                                    schedule_message(
+                                        customer,
+                                        prompt,
+                                    )
+
+            # HISTORY ERROR
 
             if cache.get("error") and not pending:
 
-                notice(cache["error"])
+                notice(
+                    cache["error"]
+                )
 
                 if st.button(
-                    "History refresh",
+                    "Refresh conversation",
                     key=f"refresh_{customer}",
                     disabled=sending,
                 ):
 
-                    history_sync(customer, thread)
+                    history_sync(
+                        customer,
+                        thread,
+                    )
 
                     st.rerun()
 
-            if st.session_state.chat_notices.get(customer):
+            if st.session_state.chat_notices.get(
+                customer
+            ):
 
                 notice(
                     st.session_state.chat_notices[customer]
                 )
 
-            # Chat input
+            # CHAT COMPOSER
 
-            if not st.session_state.online:
+            placeholder = (
+                "Support is offline…"
+                if not st.session_state.online
 
-                placeholder = "Support is offline…"
+                else "Waiting for refund review…"
+                if pending
 
-            elif pending:
+                else "Preparing your reply…"
+                if sending
 
-                placeholder = (
-                    "Waiting for refund confirmation…"
-                )
-
-            else:
-
-                placeholder = "Type your message…"
+                else "Ask about your order, returns or refunds…"
+            )
 
             text = st.chat_input(
                 placeholder,
@@ -2839,14 +3553,19 @@ def customer_page():
 
             display(
                 '<div class="chat-foot composer-foot">'
-                'Max 4,000 characters · '
-                'Never share OTPs or passwords.'
+
+                'Never share passwords, OTPs '
+                'or payment card details.'
+
                 '</div>'
             )
 
             if text:
 
-                schedule_message(customer, text)
+                schedule_message(
+                    customer,
+                    text,
+                )
 
             if sending:
 
@@ -2854,163 +3573,13 @@ def customer_page():
                     customer,
                     thread,
                     history,
-                    queued["text"]
+                    queued["text"],
                 )
 
 
-# ============================================================
-# ADMIN DASHBOARD
-# ============================================================
-
-def admin_page():
-
-    display(
-        '<div class="admin-title">'
-        '<h1>Refund review</h1>'
-        '<p>Review requests requiring a human decision.</p>'
-        '</div>'
-    )
-
-    if not st.session_state.online:
-
-        connection_strip(customer=False)
-
-    side, body = st.columns(
-        [1, 2.6],
-        gap="large"
-    )
-
-    # Admin access panel
-
-    with side:
-
-        with st.container(key="admin_access"):
-
-            display(
-                '<div class="demo-title">Admin access</div>'
-                '<div class="demo-note">'
-                'Enter your backend admin key to approve '
-                'or reject refunds.'
-                '</div>'
-            )
-
-            with st.form(
-                "admin_key_form",
-                border=False
-            ):
-
-                key_input = st.text_input(
-                    "Admin key",
-                    type="password",
-                    key="admin_key_input",
-                    placeholder="Enter admin key",
-                )
-
-                submitted = st.form_submit_button(
-                    "Use key",
-                    type="primary",
-                    use_container_width=True,
-                )
-
-            if submitted:
-
-                st.session_state["admin_secret"] = key_input
-
-            admin_key = st.session_state.get(
-                "admin_secret", ""
-            )
-
-            key_status = (
-                "Key entered. Validated by backend when you decide. "
-                if admin_key else ""
-            )
-
-            display(
-                '<div class="chat-foot">'
-                f'{key_status}'
-                'Key stays in session memory only.'
-                '</div>'
-            )
-
-        display(
-            '<div class="guide" style="display:block">'
-            '<strong>About this queue</strong>'
-            'Only pending threads saved by this browser appear here. '
-            'This is not a global refund list.'
-            '</div>'
-        )
-
-        if st.button(
-            "Refresh queue / history",
-            use_container_width=True
-        ):
-
-            st.rerun()
-
-    # Pending refund queue
-
-    queue = [
-        p for p in st.session_state.store["pending"]
-        if not p["decision_sent"]
-    ]
-
-    results = st.session_state.admin_results
-
-    cards = [
-        p for p in queue
-        if review_key(p) not in results
-    ]
-
-    cards += [
-        item["pending"]
-        for item in results.values()
-    ]
-
-    with body:
-
-        display(
-            '<div class="queue-label">'
-            '<h2>Review queue</h2>'
-            f'<span>{len(queue)} pending</span>'
-            '</div>'
-        )
-
-        if not cards:
-
-            display(
-                '<div class="queue-empty"><div>'
-                '<span style="font-size:2.2rem;color:#746386">▤</span>'
-                '<h3>No pending refunds</h3>'
-                '<p>Threads awaiting human approval will appear here.</p>'
-                '</div></div>'
-            )
-
-        for i in range(0, len(cards), 2):
-
-            cols = st.columns(
-                2,
-                gap="medium"
-            )
-
-            for j, col in enumerate(cols):
-
-                if i + j >= len(cards):
-
-                    break
-
-                pending = cards[i + j]
-
-                with col:
-
-                    render_refund(
-                        pending,
-                        admin_key
-                    )
-
-
-# ============================================================
-# INDIVIDUAL REFUND CARD
-# ============================================================
+# =========================================================
+# ADMIN REFUND DECISION CARD
+# =========================================================
 
 def render_refund(pending, admin_key):
 
@@ -3022,17 +3591,24 @@ def render_refund(pending, admin_key):
 
     baseline = pending["agent_count_before"]
 
-    outcome = st.session_state.admin_results.get(key)
+    outcome = st.session_state.admin_results.get(
+        key
+    )
 
     with st.container(
         border=True,
-        key=f"refund_card_{key}"
+        key=f"refund_card_{key}",
     ):
 
         display(
             '<div class="admin-card">'
-            f'<h3>{esc(customer)}</h3>'
+
+            '<h3>Refund request</h3>'
+
+            f'<p>Customer: {esc(customer)}</p>'
+
             f'<p>Thread: {esc(thread)}</p>'
+
             '</div>'
         )
 
@@ -3040,15 +3616,23 @@ def render_refund(pending, admin_key):
 
         history = []
 
+        # LOAD CONVERSATION
+
         if outcome:
 
-            history = outcome.get("history", [])
+            history = outcome.get(
+                "history",
+                [],
+            )
 
         else:
 
             try:
 
-                history = get_history(customer, thread)
+                history = get_history(
+                    customer,
+                    thread,
+                )
 
                 loaded = True
 
@@ -3059,8 +3643,8 @@ def render_refund(pending, admin_key):
                         "history": history,
                         "status": "closed",
                         "reply": (
-                            "A newer agent reply is already in history. "
-                            "Removed from local queue."
+                            "A newer agent reply is already "
+                            "in history. Removed from local queue."
                         ),
                     }
 
@@ -3081,15 +3665,16 @@ def render_refund(pending, admin_key):
                         "history": [],
                         "status": "closed",
                         "reply": (
-                            "Conversation not found or not owned "
-                            "by customer (404). Removed from local queue."
+                            "Conversation not found or not "
+                            "owned by customer (404). "
+                            "Removed from local queue."
                         ),
                     }
 
                     enqueue(
                         "clear_thread",
                         customer=customer,
-                        thread=thread
+                        thread=thread,
                     )
 
                     enqueue(
@@ -3102,7 +3687,8 @@ def render_refund(pending, admin_key):
 
                 notice(
                     f"Conversation could not be loaded "
-                    f"(HTTP {error.status}). Refresh before deciding."
+                    f"(HTTP {error.status}). "
+                    "Refresh before deciding."
                 )
 
             except (
@@ -3115,10 +3701,10 @@ def render_refund(pending, admin_key):
                     "Refresh before deciding."
                 )
 
-        # Conversation preview
+        # CUSTOMER CONVERSATION
 
         with st.expander(
-            "Conversation",
+            "View conversation",
             expanded=True,
         ):
 
@@ -3127,26 +3713,31 @@ def render_refund(pending, admin_key):
                 display(
                     messages_markup(
                         history,
-                        admin=True
+                        admin=True,
                     )
                 )
 
             elif loaded:
 
-                st.caption("No messages saved in history.")
+                st.caption(
+                    "No messages saved in history."
+                )
 
             if pending["review_reply"]:
 
                 display(
                     '<div class="review">'
-                    '<strong>Under-review reply '
-                    '(not saved in history)</strong>'
+
+                    '<strong>Request awaiting review</strong>'
+
                     '<div class="reply-text">'
+
                     f'{esc(pending["review_reply"])}'
+
                     '</div></div>'
                 )
 
-        # Completed refund decision
+        # DISPLAY COMPLETED DECISION
 
         if outcome:
 
@@ -3154,25 +3745,39 @@ def render_refund(pending, admin_key):
 
             style = (
                 status.lower()
-                if status.lower() in ("approved", "rejected")
+                if status.lower() in (
+                    "approved",
+                    "rejected",
+                )
                 else "neutral"
             )
 
             display(
-                f'<div class="decision {style}" role="status">'
-                f'<strong>{esc(status)}</strong>'
-                f'<div class="reply-text">'
+                f'<div class="decision {style}" '
+                'role="status">'
+
+                f'<strong>{esc(status.title())}</strong>'
+
+                '<div class="reply-text">'
+
                 f'{esc(outcome["reply"])}'
+
                 '</div></div>'
             )
 
             return
 
-        error = st.session_state.admin_errors.get(key)
+        # ERROR AND PERMISSION STATE
+
+        error = st.session_state.admin_errors.get(
+            key
+        )
 
         if error:
 
-            notice(error)
+            notice(
+                error
+            )
 
         disabled = (
             not admin_key
@@ -3180,9 +3785,11 @@ def render_refund(pending, admin_key):
             or not st.session_state.online
         )
 
-        confirmation = st.session_state.admin_confirm.get(key)
+        confirmation = st.session_state.admin_confirm.get(
+            key
+        )
 
-        # Confirm approval or rejection
+        # APPROVAL / REJECTION CONFIRMATION
 
         if confirmation is not None:
 
@@ -3193,11 +3800,14 @@ def render_refund(pending, admin_key):
             )
 
             notice(
-                f"Send this decision to the backend for {customer}?",
-                f"Confirm {label}?"
+                f"Send this decision to the backend "
+                f"for {customer}?",
+                f"Confirm {label}?",
             )
 
-            cancel, confirm = st.columns(2)
+            cancel, confirm = st.columns(
+                2
+            )
 
             if cancel.button(
                 "Cancel",
@@ -3205,7 +3815,10 @@ def render_refund(pending, admin_key):
                 use_container_width=True,
             ):
 
-                st.session_state.admin_confirm.pop(key, None)
+                st.session_state.admin_confirm.pop(
+                    key,
+                    None,
+                )
 
                 st.rerun()
 
@@ -3217,12 +3830,15 @@ def render_refund(pending, admin_key):
                 disabled=disabled,
             ):
 
-                with st.spinner("Submitting decision…"):
+                with st.spinner(
+                    "Submitting decision…"
+                ):
 
                     try:
 
                         result = api(
                             "POST",
+
                             "/admin/refunds/"
                             + quote(thread, safe="")
                             + "/decision",
@@ -3236,9 +3852,13 @@ def render_refund(pending, admin_key):
                             },
                         )
 
-                        status = result.get("refund_status")
+                        status = result.get(
+                            "refund_status"
+                        )
 
-                        reply = result.get("reply")
+                        reply = result.get(
+                            "reply"
+                        )
 
                         if (
                             not isinstance(status, str)
@@ -3263,11 +3883,13 @@ def render_refund(pending, admin_key):
                         )
 
                         st.session_state.admin_confirm.pop(
-                            key, None
+                            key,
+                            None,
                         )
 
                         st.session_state.admin_errors.pop(
-                            key, None
+                            key,
+                            None,
                         )
 
                     except APIError as exc:
@@ -3275,7 +3897,8 @@ def render_refund(pending, admin_key):
                         if exc.status == 401:
 
                             st.session_state.admin_errors[key] = (
-                                "Incorrect admin key (401). Try again."
+                                "Incorrect admin key (401). "
+                                "Try again."
                             )
 
                         elif exc.status == 409:
@@ -3285,8 +3908,9 @@ def render_refund(pending, admin_key):
                                 "history": history,
                                 "status": "closed",
                                 "reply": (
-                                    "Nothing is pending on this thread "
-                                    "(409). Local queue updated."
+                                    "Nothing is pending on this "
+                                    "thread (409). "
+                                    "Local queue updated."
                                 ),
                             }
 
@@ -3297,11 +3921,13 @@ def render_refund(pending, admin_key):
                             )
 
                             st.session_state.admin_confirm.pop(
-                                key, None
+                                key,
+                                None,
                             )
 
                             st.session_state.admin_errors.pop(
-                                key, None
+                                key,
+                                None,
                             )
 
                         else:
@@ -3324,11 +3950,13 @@ def render_refund(pending, admin_key):
 
                 st.rerun()
 
-        # Approve and reject buttons
+        # APPROVE AND REJECT ACTIONS
 
         else:
 
-            reject, approve = st.columns(2)
+            reject, approve = st.columns(
+                2
+            )
 
             if reject.button(
                 "Reject",
@@ -3337,7 +3965,9 @@ def render_refund(pending, admin_key):
                 disabled=disabled,
             ):
 
-                st.session_state.admin_confirm[key] = False
+                st.session_state.admin_confirm[key] = (
+                    False
+                )
 
                 st.rerun()
 
@@ -3349,77 +3979,411 @@ def render_refund(pending, admin_key):
                 disabled=disabled,
             ):
 
-                st.session_state.admin_confirm[key] = True
+                st.session_state.admin_confirm[key] = (
+                    True
+                )
 
                 st.rerun()
 
 
-# ============================================================
+# =========================================================
+# STAFF CONSOLE AND APPROVAL REQUESTS
+# =========================================================
+
+def admin_page():
+
+    results = st.session_state.admin_results
+
+    pending_cards = [
+        p
+        for p in st.session_state.store["pending"]
+        if not p["decision_sent"]
+        and review_key(p) not in results
+    ]
+
+    completed_cards = [
+        item["pending"]
+        for item in reversed(list(results.values()))
+    ]
+
+    # DASHBOARD HEADER
+
+    display(
+        '<section class="staff-banner">'
+
+        '<h1>Staff console</h1>'
+
+        '<p>Review refund requests, inspect conversations '
+        'and record decisions.</p>'
+
+        '</section>'
+    )
+
+    if not st.session_state.online:
+
+        connection_strip(
+            customer=False
+        )
+
+    # LIVE COUNTS FROM BROWSER-LOCAL QUEUE
+
+    pending_col, completed_col = st.columns(
+        2,
+        gap="small",
+    )
+
+    with pending_col:
+
+        display(
+            '<div class="staff-summary pending">'
+
+            f'<strong>{len(pending_cards)}</strong>'
+
+            '<span>Pending approvals in this browser</span>'
+
+            '</div>'
+        )
+
+    with completed_col:
+
+        display(
+            '<div class="staff-summary completed">'
+
+            f'<strong>{len(completed_cards)}</strong>'
+
+            '<span>Reviewed in this staff session</span>'
+
+            '</div>'
+        )
+
+    side, body = st.columns(
+        [1, 2.6],
+        gap="large",
+    )
+
+    # STAFF ACCESS PANEL
+
+    with side:
+
+        with st.container(
+            key="admin_access"
+        ):
+
+            display(
+                '<div class="access-title">'
+                'Staff access'
+                '</div>'
+
+                '<div class="access-note">'
+                'Enter the admin key to submit refund '
+                'decisions to the backend.'
+                '</div>'
+            )
+
+            with st.form(
+                "admin_key_form",
+                border=False,
+            ):
+
+                key_input = st.text_input(
+                    "Admin key",
+                    type="password",
+                    key="admin_key_input",
+                    placeholder="Enter admin key",
+                )
+
+                submitted = st.form_submit_button(
+                    "Use key",
+                    type="primary",
+                    use_container_width=True,
+                )
+
+            if submitted:
+
+                st.session_state["admin_secret"] = (
+                    key_input
+                )
+
+            admin_key = st.session_state.get(
+                "admin_secret",
+                "",
+            )
+
+            display(
+                '<div class="chat-foot">'
+
+                + (
+                    "Key entered. The backend verifies "
+                    "it on submission."
+                    if admin_key
+                    else "Enter your key to enable decisions."
+                )
+
+                + ' The key stays in session memory only.'
+
+                '</div>'
+            )
+
+        display(
+            '<div class="guide">'
+
+            '<div>'
+
+            '<strong>Queue scope</strong>'
+
+            'Only refund requests recorded in this '
+            'browser are shown. '
+
+            'The backend does not provide a '
+            'global approvals list.'
+
+            '</div></div>'
+        )
+
+        if st.button(
+            "Refresh requests",
+            use_container_width=True,
+        ):
+
+            st.rerun()
+
+    # APPROVAL WORKSPACE
+
+    with body:
+
+        with st.container(
+            key="staff_workspace"
+        ):
+
+            # LATEST DECISION
+
+            if results:
+
+                latest = next(
+                    reversed(results.values())
+                )
+
+                status = latest["status"]
+
+                style = (
+                    status.lower()
+                    if status.lower() in (
+                        "approved",
+                        "rejected",
+                    )
+                    else "neutral"
+                )
+
+                display(
+                    f'<div class="decision {style} staff-latest" '
+                    'role="status">'
+
+                    '<strong>Latest result · '
+
+                    f'{esc(status.title())}'
+
+                    '</strong>'
+
+                    '<div class="reply-text">'
+
+                    f'{esc(latest["reply"])}'
+
+                    '</div></div>'
+                )
+
+            # REQUESTS AND HISTORY TABS
+
+            requests_tab, history_tab = st.tabs([
+                f"Pending approvals ({len(pending_cards)})",
+                f"Decision history ({len(completed_cards)})",
+            ])
+
+            def render_cards(cards):
+
+                for i in range(
+                    0,
+                    len(cards),
+                    2,
+                ):
+
+                    batch = cards[
+                        i:i + 2
+                    ]
+
+                    if len(batch) == 1:
+
+                        render_refund(
+                            batch[0],
+                            admin_key,
+                        )
+
+                    else:
+
+                        cols = st.columns(
+                            2,
+                            gap="medium",
+                        )
+
+                        for card, col in zip(
+                            batch,
+                            cols,
+                        ):
+
+                            with col:
+
+                                render_refund(
+                                    card,
+                                    admin_key,
+                                )
+
+            # PENDING REQUESTS TAB
+
+            with requests_tab:
+
+                if pending_cards:
+
+                    render_cards(
+                        pending_cards
+                    )
+
+                else:
+
+                    display(
+                        '<div class="queue-empty">'
+
+                        '<div>'
+
+                        '<div style="font-size:2rem;'
+                        'color:#8c719c">▤</div>'
+
+                        '<h3>No approvals pending</h3>'
+
+                        '<p>Refund requests that require '
+                        'human review will appear here.</p>'
+
+                        '</div></div>'
+                    )
+
+            # DECISION HISTORY TAB
+
+            with history_tab:
+
+                if completed_cards:
+
+                    render_cards(
+                        completed_cards
+                    )
+
+                else:
+
+                    display(
+                        '<div class="queue-empty">'
+
+                        '<div>'
+
+                        '<div style="font-size:2rem;'
+                        'color:#8c719c">◷</div>'
+
+                        '<h3>No decisions recorded yet</h3>'
+
+                        '<p>Completed reviews in this staff '
+                        'session will appear here.</p>'
+
+                        '</div></div>'
+                    )
+
+
+# =========================================================
 # APPLICATION ENTRY POINT
-# ============================================================
+# =========================================================
 
 initialize()
 
 customer_route = st.Page(
     customer_page,
-    title="Customer chat",
+    title="Customer Help Centre",
     default=True,
 )
 
 admin_route = st.Page(
     admin_page,
-    title="Admin",
+    title="Staff Approvals",
     url_path="admin",
 )
 
 selected = st.navigation(
-    [customer_route, admin_route],
+    [
+        customer_route,
+        admin_route,
+    ],
     position="hidden",
 )
 
-
-# Apply frontend styling
-
-display(CSS)
-
-
-# Restore browser session
+display(
+    CSS
+)
 
 synchronize_browser()
-
-
-# Check backend
 
 st.session_state.online = check_health()
 
 online = st.session_state.online
 
-dot_class = "dot" if online else "dot offline"
+status_text = (
+    "Online"
+    if online
+    else "Offline"
+)
 
-connection_label = "Online" if online else "Offline"
+dot_class = (
+    "dot"
+    if online
+    else "dot offline"
+)
 
 
-# Brand header
+# =========================================================
+# GLOBAL BRAND HEADER
+# =========================================================
 
 display(
     '<header class="topbar">'
+
     '<div class="brand">'
-    '<span class="brandmark" aria-hidden="true">S.</span>'
+
+    '<span class="brandmark" '
+    'aria-hidden="true">S.</span>'
+
     '<div>'
-    f'<div class="brandname">{esc(STORE_NAME)}<b>.</b></div>'
-    '<div class="brandsub">Customer support</div>'
-    '</div>'
-    '</div>'
+
+    f'<div class="brandname">'
+    f'{esc(STORE_NAME)}<b>.</b></div>'
+
+    '<div class="brandsub">'
+
+    + (
+        'Staff Workspace'
+        if selected.url_path == "admin"
+        else 'Help Centre'
+    )
+
+    + '</div></div></div>'
 
     '<div class="connection" role="status">'
+
     f'<span class="{dot_class}"></span>'
-    f'{connection_label}'
+
+    f'{status_text}'
+
     '</div>'
+
     '</header>'
 )
 
 
-# Navigation
+# =========================================================
+# CUSTOMER AND ADMIN NAVIGATION
+# =========================================================
 
 with st.container(
     key="nav_row",
@@ -3429,29 +4393,39 @@ with st.container(
 
     st.page_link(
         customer_route,
-        label="Customer chat",
+        label="Help Centre",
         icon=":material/chat:",
-        disabled=bool(st.session_state.queued_send),
+        disabled=bool(
+            st.session_state.queued_send
+        ),
     )
 
     st.page_link(
         admin_route,
-        label="Admin",
+        label="Staff · Approvals",
         icon=":material/shield:",
-        disabled=bool(st.session_state.queued_send),
+        disabled=bool(
+            st.session_state.queued_send
+        ),
     )
 
 
-# Automatic connectivity monitoring
+# =========================================================
+# HEALTH MONITOR
+# =========================================================
 
 health_monitor()
 
 
-# Wait for session restoration
+# =========================================================
+# WAIT FOR BROWSER SESSION
+# =========================================================
 
 if not st.session_state.storage_ready:
 
-    st.caption("Loading your session…")
+    st.caption(
+        "Loading your conversation…"
+    )
 
     st.stop()
 
@@ -3459,12 +4433,14 @@ if not st.session_state.storage_ready:
 if not st.session_state.storage_available:
 
     notice(
-        "Browser storage unavailable. Chat IDs and queue "
-        "may not survive refresh or other tabs.",
-        "Session-only storage"
+        "Your browser is not saving this chat. "
+        "Refreshing the page may start a new conversation.",
+        "Session-only chat",
     )
 
 
-# Render the selected page
+# =========================================================
+# RUN CURRENT PAGE
+# =========================================================
 
 selected.run()
