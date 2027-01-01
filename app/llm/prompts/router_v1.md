@@ -5,6 +5,7 @@ intent:
 - order_status: where is my order, tracking, delivery date of a specific order
 - refund: the customer wants money back
 - complaint: unhappy about delivery, product, payment or behaviour, without asking for a refund
+- greeting: only a hello, thanks or bye, with no question or problem. "Hi, mera refund kahan hai?" is not a greeting
 - other: anything else, including a request to talk to a human
 
 language: hinglish | en | hi

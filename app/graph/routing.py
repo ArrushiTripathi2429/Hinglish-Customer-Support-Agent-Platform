@@ -13,6 +13,7 @@ def after_router(state: Mapping[str, Any]) -> str:
     if state.get("router_confidence", 0.0) < ROUTER_CONFIDENCE_FLOOR:
         return "human_handoff"
     return {
+        "greeting": "compose_response",
         "faq": "policy_rag",
         "order_status": "order_agent",
         "refund": "refund_agent",

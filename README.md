@@ -15,6 +15,7 @@ flowchart TD
     router --> order_agent
     router --> refund_agent
     router --> complaint_agent
+    router -->|greeting| compose_response
     router -->|low confidence or other| human_handoff
     policy_rag --> compose_response
     order_agent --> compose_response

@@ -24,7 +24,7 @@ CONTEXT_TURNS = 4
 
 
 class RouterOutput(BaseModel):
-    intent: str = Field(..., pattern="^(faq|order_status|refund|complaint|other)$")
+    intent: str = Field(..., pattern="^(faq|order_status|refund|complaint|greeting|other)$")
     language: str = Field(..., pattern="^(hinglish|en|hi)$")
     confidence: float = Field(..., ge=0.0, le=1.0)
 

@@ -26,7 +26,8 @@ def build_graph(checkpointer=None):
     g.add_edge(START, "input_guard")
     g.add_conditional_edges("input_guard", routing.after_input_guard, ["router", "compose_response"])
     g.add_conditional_edges("router", routing.after_router, [
-        "policy_rag", "order_agent", "refund_agent", "complaint_agent", "human_handoff"])
+        "policy_rag", "order_agent", "refund_agent", "complaint_agent", "human_handoff",
+        "compose_response"])
     g.add_conditional_edges("refund_agent", routing.after_refund_agent, [
         "approval_gate", "execute_refund", "human_handoff", "compose_response"])
     g.add_conditional_edges("approval_gate", routing.after_approval, ["execute_refund", "compose_response"])
