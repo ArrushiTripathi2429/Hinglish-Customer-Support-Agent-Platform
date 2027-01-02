@@ -3038,6 +3038,12 @@ def perform_send(
                 "Send your message in a new conversation."
             )
 
+        elif error.status == 429:
+
+            st.session_state.chat_notices[customer] = (
+                "Demo ki message limit ho gayi hai. Thodi der baad try karein."
+            )
+
         else:
 
             st.session_state.chat_notices[customer] = (

@@ -4,10 +4,11 @@ import threading
 import uuid
 from collections import defaultdict
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from langchain_core.messages import AIMessage, HumanMessage
 from pydantic import BaseModel, Field
 
+from app.api.rate_limit import chat_limit
 from app.graph.state import new_turn_input
 from app.infra.langfuse import trace_config
 
@@ -41,7 +42,7 @@ def _owned_state(graph, thread_id: str, customer_id: str):
     return state
 
 
-@router.post("/chat", response_model=ChatResponse)
+@router.post("/chat", response_model=ChatResponse, dependencies=[Depends(chat_limit)])
 def chat(body: ChatRequest, request: Request) -> ChatResponse:
     graph = request.app.state.graph
     thread_id = body.thread_id or uuid.uuid4().hex

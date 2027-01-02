@@ -68,6 +68,17 @@ python -m streamlit run frontend.py
 
 It calls `http://127.0.0.1:8000` by default (set `SUPPORT_API_URL` to change it). The customer switcher is a demo, not real login.
 
+## Docker
+
+One container runs both the API (private) and the UI (port 7860). Orders are seeded at start; the policy index is built into the image.
+
+```bash
+docker build -t support-agent .
+docker run --rm -p 7860:7860 --env-file .env support-agent
+```
+
+`/chat` is capped at 10 messages a minute and 40 a day across all users (`CHAT_LIMIT_PER_MINUTE`, `CHAT_LIMIT_PER_DAY`).
+
 ## Tests and evals
 
 ```bash

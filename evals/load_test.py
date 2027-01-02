@@ -21,6 +21,7 @@ from datetime import date, timedelta
 from pathlib import Path
 
 os.environ["ADMIN_API_KEY"] = "load-test-key"
+os.environ["CHAT_LIMIT_PER_MINUTE"] = os.environ["CHAT_LIMIT_PER_DAY"] = "0"
 os.environ["LANGFUSE_PUBLIC_KEY"] = os.environ["LANGFUSE_SECRET_KEY"] = ""
 
 import httpx
