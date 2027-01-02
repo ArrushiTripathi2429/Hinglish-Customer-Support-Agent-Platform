@@ -1,10 +1,10 @@
-"""Multilingual embeddings on ONNX (no torch). The model is downloaded on first use."""
+"""Small English embeddings on ONNX (no torch). Queries are rewritten to English first."""
 
 import os
 from functools import lru_cache
 
 MODEL_NAME = os.getenv(
-    "EMBEDDING_MODEL", "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
+    "EMBEDDING_MODEL", "BAAI/bge-small-en-v1.5"
 )
 
 

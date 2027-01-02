@@ -91,12 +91,13 @@ An eval run is marked invalid and not saved if an LLM call fails (for example on
 
 ## Results
 
-Retrieval over the policy documents (20 queries, multilingual MiniLM embeddings):
+Retrieval over the policy documents (20 queries). The first two rows use multilingual MiniLM; the app now uses `bge-small-en-v1.5`, which cut container memory from about 839 MB to 388 MB.
 
 | Setup | hit@1 | hit@3 | MRR |
 |---|---|---|---|
 | Hinglish query as typed | 0.30 | 0.75 | 0.49 |
 | With LLM query rewrite to English | 0.70 | 0.90 | 0.78 |
+| Rewrite + `bge-small-en-v1.5` (current) | 0.80 | 0.95 | 0.88 |
 
 The rewrite numbers were measured with `gpt-oss-120b`; the app rewrites with `gpt-oss-20b`, which has not been measured. A larger embedding model (mpnet) gave little gain (hit@1 0.35).
 
