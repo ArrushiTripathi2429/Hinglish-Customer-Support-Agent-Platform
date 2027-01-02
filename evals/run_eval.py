@@ -90,6 +90,11 @@ def run_case(graph, case: dict[str, Any], run_id: str, judge: bool = False) -> d
         from evals.judge import judge_answer
 
         record["judge"] = judge_answer(case["message"], outcome["answer"], context)
+    if not recorder.errors:  # a rate-limited case says nothing about quality
+        from app.infra.langfuse import score_last_trace
+
+        judged = {f"judge_{k}": v for k, v in record.get("judge", {}).items() if isinstance(v, (int, float))}
+        score_last_trace({"passed": record["passed"], **judged})
     return record
 
 
@@ -142,6 +147,9 @@ def main(argv: list[str] | None = None) -> int:
 
     use_eval_db(args.db)
     report = run_cases(load_cases(args.cases, args.tag), judge=args.judge)
+    from app.infra.langfuse import flush
+
+    flush()
 
     broken = next((r for r in report["results"] if r["llm_errors"]), None)
     if broken:

@@ -61,3 +61,15 @@ def get_callbacks() -> list:
     """Used by evals/run_eval.py."""
     handler = _handler()
     return [handler] if handler else []
+
+
+def score_last_trace(scores: dict[str, float]) -> None:
+    """Attaches eval scores to the trace of the graph run that just finished."""
+    handler = _handler()
+    if not handler or not handler.last_trace_id:
+        return
+    from langfuse import get_client
+
+    for name, value in scores.items():
+        get_client().create_score(
+            trace_id=handler.last_trace_id, name=name, value=float(value), data_type="NUMERIC")
